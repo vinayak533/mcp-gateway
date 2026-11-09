@@ -1,0 +1,23 @@
+# Project-local environments and caches (never committed)
+.venv/
+.cache/
+node_modules/
+
+# Secrets
+.env
+
+# Logs
+*.log
+logs/
+
+# Python build / tool artefacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/

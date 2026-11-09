@@ -1,0 +1,13 @@
+{
+  "name": "mcp-gateway-devtools",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Node dev tools for mcp-gateway (MCP Inspector). Installed into ./node_modules only.",
+  "license": "MIT",
+  "scripts": {
+    "inspect": "mcp-inspector"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/inspector": "2.13.0"
+  }
+}

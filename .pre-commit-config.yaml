@@ -1,0 +1,28 @@
+# Hooks run the tools already pinned in .venv (via requirements.lock), so
+# pre-commit never downloads its own copies into ~/.cache.
+#
+# Git does not activate .venv for hooks, so `ruff` / `python -m mypy` here would
+# resolve to whatever is global. scripts/venv_run.py (stdlib only) runs the
+# tool from .venv instead and fails loudly if .venv does not exist.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: python scripts/venv_run.py ruff check --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: python scripts/venv_run.py ruff format
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: mypy
+        name: mypy --strict
+        entry: python scripts/venv_run.py mypy
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+        require_serial: true

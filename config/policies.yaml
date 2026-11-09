@@ -1,0 +1,4 @@
+# Firewall rules. Default decision is DENY: any tool without a rule is blocked.
+# Schema and rule types arrive in Phase 7.
+default: deny
+rules: []

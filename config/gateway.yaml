@@ -1,0 +1,3 @@
+# Downstream MCP servers the gateway connects to.
+# Schema and validation arrive in Phase 3.
+servers: []
