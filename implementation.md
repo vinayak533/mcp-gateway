@@ -62,30 +62,30 @@ Goal: the safety net exists before any real code.
 Exit check: make lint typecheck test passes locally and in CI.
 Phase 2: Test Downstream Server
 Goal: a real MCP server to build against.
-[ ] Write examples/weather_server.py using FastMCP with get_weather(city)
-[ ] Add a second example server with a SQLite database (run_query, read and write tools) for policy testing
-[ ] Add a third small server with file tools (read_file, write_file) for path-policy testing
-[ ] Verify each one in the Inspector: npx @modelcontextprotocol/inspector python examples/weather_server.py
+[x] Write examples/weather_server.py using FastMCP with get_weather(city) (mcp 2.x renamed FastMCP to MCPServer; also get_forecast; deterministic fake data)
+[x] Add a second example server with a SQLite database (run_query, read and write tools) for policy testing (examples/sqlite_server.py: list_tables, describe_table, run_query, add_note, delete_note)
+[x] Add a third small server with file tools (read_file, write_file) for path-policy testing (examples/file_server.py, also list_directory; confined to its own root)
+[x] Verify each one in the Inspector: npx @modelcontextprotocol/inspector python examples/weather_server.py (verified with the Inspector CLI, `--cli ... --method tools/list|tools/call`; `make inspect-example EXAMPLE=sqlite` opens the UI)
 Exit check: each example server's tools can be listed and called from the Inspector.
 Phase 3: Configuration System
 Goal: everything configurable, typed, and validated.
-[ ] Define pydantic models for gateway.yaml (list of downstream servers: name, command, args, env, transport)
-[ ] Define pydantic models for policies.yaml (per-tool rules)
-[ ] Load config with clear error messages on invalid input
-[ ] Support environment-variable overrides
-[ ] Never log secrets; redact env values in logs
-[ ] Unit tests: valid config, invalid config, missing file
+[x] Define pydantic models for gateway.yaml (list of downstream servers: name, command, args, env, transport)
+[x] Define pydantic models for policies.yaml (per-tool rules) (schema only; enforcement is Phase 7)
+[x] Load config with clear error messages on invalid input (all problems at once, path + server name, 'did you mean' for typos, duplicate YAML keys rejected)
+[x] Support environment-variable overrides (MCP_GATEWAY_CONFIG/POLICIES/LOG_LEVEL, MCP_GATEWAY__<PATH> overrides, ${VAR} interpolation; none for policies.yaml by design)
+[x] Never log secrets; redact env values in logs (SecretStr for env/headers, values never in error messages, log formatter masks known secrets)
+[x] Unit tests: valid config, invalid config, missing file (tests/test_config.py)
 Exit check: a bad config fails at startup with a readable message, not a stack trace mid-run.
 Phase 4: Downstream Connection Manager
 Goal: the gateway acts as an MCP client to the real servers.
-[ ] Spawn or connect to each configured downstream server (stdio first, then streamable HTTP)
-[ ] Run initialize and fetch each server's real tools/list
-[ ] Keep sessions open, not reopened per call
-[ ] Namespace tools as server.tool_name to avoid name collisions
-[ ] Handle a downstream crash (detect, log, restart with backoff)
-[ ] Add timeouts on every downstream call
-[ ] Refresh the tool list when a server sends notifications/tools/list_changed
-[ ] Unit and integration tests with the example servers
+[x] Spawn or connect to each configured downstream server (stdio first, then streamable HTTP)
+[x] Run initialize and fetch each server's real tools/list (SDK auto-negotiates 2026-07-28 or the legacy handshake; paginated)
+[x] Keep sessions open, not reopened per call
+[x] Namespace tools as server.tool_name to avoid name collisions
+[x] Handle a downstream crash (detect, log, restart with backoff) (transport EOF, lost listen subscription, periodic probe)
+[x] Add timeouts on every downstream call (connect, call, tools/list)
+[x] Refresh the tool list when a server sends notifications/tools/list_changed (via subscriptions/listen on 2026-07-28 connections)
+[x] Unit and integration tests with the example servers (tests/test_downstream.py)
 Exit check: the gateway lists tools from all three example servers and survives killing one of them.
 Phase 5: Semantic Tool Search (bge-base)
 Goal: search_tools returns the right tools for a request.

@@ -1,0 +1,196 @@
+"""Typed schema for ``config/policies.yaml``.
+
+These models only describe and validate the rules. The engine that enforces
+them (SQL parsing, path resolution, rate limiting) is Phase 7. Until then the
+gateway does not enforce anything; it only refuses to start with a malformed
+policy file.
+
+Semantics the engine will implement:
+
+* A call is **denied** unless exactly one rule matches its tool. ``default`` can
+  only be ``deny``.
+* ``decision: allow`` or ``require_approval`` applies only if every constraint
+  on the rule passes (arguments, sql, paths, rate_limit). Any failed constraint
+  turns the decision into deny.
+* An exact tool name (``files.read_file``) takes precedence over a server
+  wildcard (``files.*``).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    PositiveInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+Decision = Literal["allow", "deny", "require_approval"]
+SqlStatement = Literal["select", "insert", "update", "delete"]
+
+# "<server>.<tool>" or "<server>.*". Server names match gateway.yaml's rule;
+# tool names follow the MCP spec's recommended charset.
+TOOL_PATTERN = r"^[a-z][a-z0-9_-]{0,31}\.(\*|[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127})$"
+ScalarValue = str | int | float | bool
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ArgumentConstraint(_Strict):
+    """Checks on one named argument of a tool call."""
+
+    required: bool = False
+    max_length: PositiveInt | None = Field(None, description="Max length of a string value.")
+    pattern: str | None = Field(None, description="Regex the whole string value must match.")
+    allowed_values: Annotated[list[ScalarValue], Field(min_length=1)] | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+
+    @field_validator("pattern")
+    @classmethod
+    def _pattern_compiles(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"pattern is not a valid regular expression: {exc}") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("minimum must be <= maximum")
+        if not (
+            self.required
+            or self.max_length is not None
+            or self.pattern is not None
+            or self.allowed_values is not None
+            or self.minimum is not None
+            or self.maximum is not None
+        ):
+            raise ValueError("an argument constraint must set at least one check")
+        return self
+
+
+class SqlRule(_Strict):
+    """The tool takes SQL in ``argument``; only the listed statement types pass."""
+
+    argument: str = "sql"
+    allowed_statements: Annotated[list[SqlStatement], Field(min_length=1)] = ["select"]
+    max_length: PositiveInt = 10_000
+
+    @field_validator("allowed_statements")
+    @classmethod
+    def _unique(cls, value: list[SqlStatement]) -> list[SqlStatement]:
+        if len(set(value)) != len(value):
+            raise ValueError("allowed_statements has duplicates")
+        return value
+
+
+class PathRule(_Strict):
+    """The tool takes a filesystem path in ``argument``; it must stay inside ``allowed_dirs``.
+
+    Relative ``allowed_dirs`` and ``relative_to`` resolve against the folder
+    containing policies.yaml.
+    """
+
+    argument: str = "path"
+    allowed_dirs: Annotated[list[Path], Field(min_length=1)]
+    relative_to: Path | None = Field(
+        None,
+        description=(
+            "Folder that a relative argument value is resolved against, i.e. the downstream "
+            "server's own root. Defaults to the first allowed dir."
+        ),
+    )
+
+    @field_validator("allowed_dirs")
+    @classmethod
+    def _resolve_dirs(cls, value: list[Path], info: ValidationInfo) -> list[Path]:
+        return [_resolve(p, info) for p in value]
+
+    @field_validator("relative_to")
+    @classmethod
+    def _resolve_base(cls, value: Path | None, info: ValidationInfo) -> Path | None:
+        return None if value is None else _resolve(value, info)
+
+    @property
+    def base_dir(self) -> Path:
+        return self.relative_to if self.relative_to is not None else self.allowed_dirs[0]
+
+
+def _resolve(path: Path, info: ValidationInfo) -> Path:
+    base = info.context.get("base_dir") if isinstance(info.context, dict) else None
+    if path.is_absolute() or not isinstance(base, Path):
+        return path
+    return (base / path).resolve()
+
+
+class RateLimit(_Strict):
+    max_calls: PositiveInt
+    per_seconds: PositiveFloat
+    scope: Literal["tool", "session"] = "tool"
+
+
+class ToolRule(_Strict):
+    tool: Annotated[str, Field(pattern=TOOL_PATTERN)]
+    decision: Decision
+    reason: str | None = Field(None, description="Shown in denials and the audit log.")
+    arguments: dict[str, ArgumentConstraint] = Field(default_factory=dict)
+    sql: SqlRule | None = None
+    paths: list[PathRule] = Field(default_factory=list)
+    rate_limit: RateLimit | None = None
+
+    @property
+    def server(self) -> str:
+        return self.tool.split(".", 1)[0]
+
+    @property
+    def is_wildcard(self) -> bool:
+        return self.tool.endswith(".*")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        has_constraints = bool(self.arguments or self.sql or self.paths or self.rate_limit)
+        if self.decision == "deny" and has_constraints:
+            raise ValueError("a deny rule cannot have constraints; they would never be checked")
+        checked = [p.argument for p in self.paths] + ([self.sql.argument] if self.sql else [])
+        if len(set(checked)) != len(checked):
+            raise ValueError("the same argument is used by more than one sql/path rule")
+        return self
+
+
+class PolicyConfig(_Strict):
+    version: Literal[1] = 1
+    default: Literal["deny"] = "deny"
+    rules: list[ToolRule] = Field(default_factory=list)
+
+    @field_validator("default", mode="before")
+    @classmethod
+    def _default_deny_only(cls, value: object) -> object:
+        if value != "deny":
+            raise ValueError(
+                "default must be 'deny': the gateway is default-deny by design; "
+                "add an allow rule for each tool instead"
+            )
+        return value
+
+    @field_validator("rules")
+    @classmethod
+    def _unique_tools(cls, rules: list[ToolRule]) -> list[ToolRule]:
+        seen: set[str] = set()
+        for rule in rules:
+            if rule.tool in seen:
+                raise ValueError(f"more than one rule for {rule.tool!r}")
+            seen.add(rule.tool)
+        return rules

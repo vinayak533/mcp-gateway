@@ -1,7 +1,7 @@
 # Task runner for Linux / macOS (and Windows with GNU make). On Windows without
 # make, use .\make.ps1 <target>, which mirrors these targets.
 .DEFAULT_GOAL := help
-.PHONY: help setup venv deps node hooks lock lint format typecheck test check run inspect clean
+.PHONY: help setup venv deps node hooks lock lint format typecheck test check run check-config list-tools inspect inspect-example clean
 
 PYTHON ?= python3
 VENV   := .venv
@@ -60,8 +60,18 @@ check: lint typecheck test ## All quality gates
 run: ## Run the gateway over stdio
 	$(PY) -m mcp_gateway
 
+check-config: ## Validate config/gateway.yaml and config/policies.yaml
+	$(PY) -m mcp_gateway --check
+
+list-tools: ## Connect to every downstream server and log its tools
+	$(PY) -m mcp_gateway --list-tools
+
 inspect: ## Open the gateway in MCP Inspector
 	npx --no-install mcp-inspector $(PY) -m mcp_gateway
+
+EXAMPLE ?= weather
+inspect-example: ## Open an example server in MCP Inspector (EXAMPLE=weather|sqlite|file)
+	npx --no-install mcp-inspector $(PY) examples/$(EXAMPLE)_server.py
 
 clean: ## Remove tool caches (keeps .venv, node_modules, models)
 	rm -rf .mypy_cache .ruff_cache .pytest_cache build dist

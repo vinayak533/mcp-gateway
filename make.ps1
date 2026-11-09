@@ -4,8 +4,14 @@
 .EXAMPLE
   .\make.ps1 setup
   .\make.ps1 lint typecheck test
+  .\make.ps1 inspect-example -Example sqlite
 #>
-param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Targets = @('help'))
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Targets = @('help'),
+    # For inspect-example: weather, sqlite or file (named only: -Example sqlite)
+    [string]$Example = 'weather'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -54,7 +60,12 @@ $tasks = [ordered]@{
     test      = { Invoke-Step "$Bin\pytest.exe" @() }
     check     = { & $tasks.lint; & $tasks.typecheck; & $tasks.test }
     run       = { Invoke-Step $Py @('-m', 'mcp_gateway') }
+    'check-config' = { Invoke-Step $Py @('-m', 'mcp_gateway', '--check') }
+    'list-tools'   = { Invoke-Step $Py @('-m', 'mcp_gateway', '--list-tools') }
     inspect   = { Invoke-Step 'npx' @('--no-install', 'mcp-inspector', $Py, '-m', 'mcp_gateway') }
+    'inspect-example' = {
+        Invoke-Step 'npx' @('--no-install', 'mcp-inspector', $Py, "examples\$($Example)_server.py")
+    }
     clean     = {
         '.mypy_cache', '.ruff_cache', '.pytest_cache', 'build', 'dist' |
             Where-Object { Test-Path $_ } | Remove-Item -Recurse -Force

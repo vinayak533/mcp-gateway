@@ -26,6 +26,9 @@ dependencies = [
     "sqlglot>=30.30,<31",
     "pydantic>=2.14,<3",
     "pydantic-settings>=2.16,<3",
+    "pyyaml>=6.0.3,<7",
+    # The HTTP client the mcp SDK uses; needed directly to send auth headers downstream.
+    "httpx2>=2.16,<3",
 ]
 
 [project.optional-dependencies]
@@ -35,6 +38,7 @@ dev = [
     "ruff>=0.17.4,<0.18",
     "mypy>=2.4,<3",
     "pre-commit>=4.7,<5",
+    "types-pyyaml>=6.0.12",
     # uv is a dev dependency so the lockfile can be regenerated from inside .venv
     # without a global install.
     "uv>=0.13.7,<0.14",
@@ -92,7 +96,7 @@ docstring-code-format = true
 python_version = "3.11"
 strict = true
 files = ["src", "tests", "examples", "scripts"]
-mypy_path = "src"
+mypy_path = "src,examples,tests/servers"
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -110,6 +114,8 @@ minversion = "9.0"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Example and test servers are scripts, not packages; tests import them by name.
+pythonpath = ["examples", "tests/servers"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
 filterwarnings = ["error"]

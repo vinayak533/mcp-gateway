@@ -1,3 +1,65 @@
 # Downstream MCP servers the gateway connects to.
-# Schema and validation arrive in Phase 3.
-servers: []
+#
+# Each server's tools are exposed as "<server name>.<tool name>", so names must
+# be unique, lowercase, and contain no dots.
+#
+# Strings may use ${VAR} or ${VAR:-default} to read environment variables (use
+# this for secrets instead of writing them here). ${GATEWAY_PYTHON} defaults to
+# the Python interpreter running the gateway, i.e. the project's .venv.
+#
+# A stdio server does NOT inherit the gateway's environment: it gets only a
+# minimal safe set (PATH and similar) plus its own `env:` below. Pass anything
+# it needs explicitly.
+#
+# Any value can be overridden from the environment, servers by name, e.g.
+#   MCP_GATEWAY__SERVERS__WEATHER__ENABLED=false
+#   MCP_GATEWAY__DEFAULTS__TIMEOUTS__CALL_SECONDS=10
+version: 1
+
+# Applied to every server unless the server sets its own value.
+defaults:
+  timeouts:
+    connect_seconds: 30      # spawn + initialize + first tools/list
+    call_seconds: 60         # one tools/call
+    list_tools_seconds: 15   # one tools/list refresh
+  restart:
+    max_attempts: 5          # restarts allowed in a row before giving up (0: never)
+    initial_backoff_seconds: 0.5
+    max_backoff_seconds: 30
+    reset_after_seconds: 60  # staying up this long resets the attempt counter
+  health_check_seconds: 10   # probe interval for detecting a dead server
+
+servers:
+  - name: weather
+    description: Fake, deterministic weather (examples/weather_server.py).
+    transport: stdio
+    command: ${GATEWAY_PYTHON}
+    args: [examples/weather_server.py]
+    cwd: ..                  # relative to this file's folder: the project root
+
+  - name: sqlite
+    description: Sample SQLite database (examples/sqlite_server.py).
+    transport: stdio
+    command: ${GATEWAY_PYTHON}
+    args: [examples/sqlite_server.py]
+    cwd: ..
+    env:
+      SQLITE_DB_PATH: ${SQLITE_DB_PATH:-.cache/examples/example.db}
+
+  - name: files
+    description: Sandboxed text files (examples/file_server.py).
+    transport: stdio
+    command: ${GATEWAY_PYTHON}
+    args: [examples/file_server.py]
+    cwd: ..
+    env:
+      FILE_SERVER_ROOT: ${FILE_SERVER_ROOT:-.cache/examples/files}
+
+  # A server reached over Streamable HTTP. Start it first with:
+  #   python examples/weather_server.py --http --port 8001
+  # Plain http:// is only accepted for localhost; anything else needs https://.
+  # - name: weather_http
+  #   transport: streamable_http
+  #   url: http://127.0.0.1:8001/mcp
+  #   headers:
+  #     Authorization: Bearer ${WEATHER_HTTP_TOKEN}
