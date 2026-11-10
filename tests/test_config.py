@@ -498,3 +498,42 @@ def test_check_mode_accepts_the_shipped_config() -> None:
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == ""
     assert "config OK (3 of 3 servers enabled" in proc.stderr
+
+
+def test_example_configs_are_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json  # noqa: PLC0415
+
+    examples = config.PROJECT_ROOT / "examples" / "configs"
+    monkeypatch.setenv("MCP_GATEWAY_TOKEN", "an-example-token-of-enough-length")
+    loaded = load_config(
+        load_runtime_settings(
+            config=examples / "gateway.http.yaml", policies=examples / "policies.readonly.yaml"
+        )
+    )
+    assert loaded.gateway.serve.transport == "streamable_http"
+    assert "web" in loaded.gateway.approval.methods
+    for name in ("claude_desktop_config.json", "claude_code.mcp.json"):
+        data = json.loads((examples / name).read_text(encoding="utf-8"))
+        assert data["mcpServers"]["mcp-gateway"]["args"] == ["-m", "mcp_gateway"]
+
+
+def test_http_serving_needs_a_token_and_loopback(tmp_path: Path) -> None:
+    base = MINIMAL + "serve:\n  transport: streamable_http\n"
+    assert "auth_token" in gateway_error(tmp_path, base)
+    short = base + "  auth_token: short\n"
+    assert "16 characters" in gateway_error(tmp_path, short)
+    remote = base + "  auth_token: a-long-enough-token-123\n  host: 0.0.0.0\n"
+    assert "allow_remote" in gateway_error(tmp_path, remote)
+    ok = gateway(tmp_path, remote + "  allow_remote: true\n")
+    assert ok.serve.allow_remote
+
+
+def test_new_sections_have_safe_defaults(tmp_path: Path) -> None:
+    cfg = gateway(tmp_path, MINIMAL)
+    assert cfg.search.allow_download is False
+    assert cfg.security.pin_tool_definitions is True
+    assert cfg.serve.transport == "stdio"
+    assert cfg.audit.path == (tmp_path / ".." / "logs" / "audit.jsonl").resolve()
+    assert "web" not in cfg.approval.methods
+    bad = MINIMAL + "approval:\n  web: {host: 0.0.0.0}\n"
+    assert "loopback" in gateway_error(tmp_path, bad)

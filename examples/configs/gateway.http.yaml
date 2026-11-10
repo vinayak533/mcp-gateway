@@ -1,0 +1,38 @@
+# The gateway over Streamable HTTP on localhost, with the web approval page.
+#
+#   export MCP_GATEWAY_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+#   mcp-gateway --config examples/configs/gateway.http.yaml --policies examples/configs/policies.readonly.yaml
+#
+# Clients connect to http://127.0.0.1:8080/mcp with "Authorization: Bearer $MCP_GATEWAY_TOKEN".
+version: 1
+
+servers:
+  - name: weather
+    command: ${GATEWAY_PYTHON}
+    args: [examples/weather_server.py]
+    cwd: ../..                      # relative to this file: the project root
+  - name: sqlite
+    command: ${GATEWAY_PYTHON}
+    args: [examples/sqlite_server.py]
+    cwd: ../..
+    env:
+      SQLITE_DB_PATH: ${SQLITE_DB_PATH:-.cache/examples/example.db}
+  - name: files
+    command: ${GATEWAY_PYTHON}
+    args: [examples/file_server.py]
+    cwd: ../..
+    env:
+      FILE_SERVER_ROOT: ${FILE_SERVER_ROOT:-.cache/examples/files}
+
+approval:
+  methods: [elicitation, web]
+  timeout_seconds: 300
+
+audit:
+  path: ../../logs/audit.jsonl
+
+serve:
+  transport: streamable_http
+  host: 127.0.0.1
+  port: 8080
+  auth_token: ${MCP_GATEWAY_TOKEN}

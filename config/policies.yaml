@@ -1,8 +1,9 @@
 # Firewall rules. The default decision is DENY: any tool without a rule is
 # blocked, and `default` cannot be set to anything else.
 #
-# The schema is validated at startup (Phase 3). The rules are ENFORCED from
-# Phase 7; until then the gateway does not block anything.
+# Every call is checked against these rules (see docs/policies.md). Edits are
+# picked up while the gateway runs; an invalid edit is rejected and the
+# previous policy stays in force.
 #
 # A rule matches "<server>.<tool>" exactly, or every tool of a server with
 # "<server>.*" (an exact rule wins over a wildcard). An allow or

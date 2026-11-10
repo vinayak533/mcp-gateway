@@ -1,70 +1,87 @@
 # MCP Security Gateway
 
-A local MCP gateway that sits between an AI agent and downstream MCP servers.
+A local MCP gateway that sits between an AI agent and your MCP servers.
 
-- **Tool search**: `BAAI/bge-base-en-v1.5` (via FastEmbed) finds the right tools, so the model only sees a few.
-- **Policy firewall**: deterministic, default-deny rules check every call. No LLM in the security path.
-- **Approvals and audit**: risky calls need human approval, and every call is logged.
+- **Tool search.** The agent sees two tools instead of hundreds. `search_tools`
+  finds the right ones with `BAAI/bge-base-en-v1.5` embeddings (FastEmbed, CPU);
+  `call_tool` runs one.
+- **Policy firewall.** Every call is checked by deterministic, default-deny
+  rules: SQL statement allowlists, path sandboxes, argument limits, rate
+  limits. No LLM in the security path.
+- **Approvals and audit.** Risky calls wait for a person (in the agent's own UI,
+  a terminal, or a localhost page). Every call is logged as JSON, with secrets
+  redacted.
 
-> Status: **pre-release, Phases 0 to 4 done**: foundation, quality gates, example
-> servers, configuration, and the downstream connection manager.
-> **The gateway does not enforce anything yet.** `policies.yaml` is validated at
-> startup but its rules are only enforced from Phase 7, and there is no
-> agent-facing server until Phase 6. See [implementation.md](implementation.md).
+```mermaid
+flowchart LR
+    A["Agent<br/>(Claude Code, Claude Desktop,<br/>LangGraph, ...)"] -- "search_tools<br/>call_tool" --> G
+    subgraph G["mcp-gateway"]
+        direction TB
+        S["semantic search"] --- P["policy firewall<br/>(default deny)"] --- H["human approval"] --- L["audit log"]
+    end
+    G -- "allowed calls only" --> D1["weather"]
+    G --> D2["sqlite"]
+    G --> D3["files"]
+    G --> D4["...any MCP server"]
+```
 
-## Everything stays inside this folder
+> **Status: 0.1.0, alpha.** Phases 0 to 14 of [implementation.md](implementation.md)
+> are built and tested (338 tests; 95.6% top-3 search accuracy on the eval set).
+> What it does **not** protect against is in [docs/limitations.md](docs/limitations.md).
+> It is one security layer: keep least privilege on the servers behind it too.
 
-| What | Where |
-| --- | --- |
-| Python packages | `./.venv` |
-| Node tools (MCP Inspector) | `./node_modules` |
-| Model weights | `./.cache/models` |
-| pip / uv / npm download caches | `./.cache/{pip,uv,npm}` |
+## Quickstart (about 6 minutes, mostly downloads)
 
-## Setup
-
-Requires Python 3.11+ and Node 18+.
-
-Linux / macOS:
+Requires Python 3.11+, Node 18+ (for the MCP Inspector), and git.
 
 ```bash
-make setup
+git clone <this repository> mcp-gateway && cd mcp-gateway
+make setup          # Windows: .\make.ps1 setup
 ```
 
-Windows (PowerShell, no `make` needed):
+`setup` creates `.venv`, installs the exact hashed versions from
+`requirements.lock`, installs the MCP Inspector into `node_modules`, installs
+git hooks, and downloads the two BGE models (about 275 MB; bge-small is only
+for `make eval-search`) into
+`.cache/models`. Nothing is installed outside the folder.
 
-```powershell
-.\make.ps1 setup
+Then:
+
+```bash
+make check-config   # validate config/gateway.yaml and config/policies.yaml
+make list-tools     # start the three example servers and list their tools
+make inspect        # open the gateway in the MCP Inspector
 ```
 
-`setup` creates `.venv`, installs the exact hashed versions from `requirements.lock`,
-installs the package in editable mode, installs the MCP Inspector into `node_modules`,
-and installs the git pre-commit hooks.
+In the Inspector, call `search_tools` with `{"query": "read a text file"}`,
+then `call_tool` with `{"tool": "files.read_file", "arguments": {"path": "hello.txt"}}`.
+Try `{"tool": "sqlite.run_query", "arguments": {"sql": "DELETE FROM notes"}}`
+to see the firewall deny it.
 
-## Example downstream servers
+Connect Claude Code:
 
-Three small MCP servers in `examples/` give the gateway something real to talk to.
-Each runs over stdio by default, or Streamable HTTP with `--http --port N`.
+```bash
+claude mcp add mcp-gateway -- "$PWD/.venv/bin/python" -m mcp_gateway
+```
 
-| Server | Tools | Used for |
-| --- | --- | --- |
-| `weather_server.py` | `get_weather`, `get_forecast` | basic routing (fake, deterministic data) |
-| `sqlite_server.py` | `list_tables`, `describe_table`, `run_query`, `add_note`, `delete_note` | SQL policy testing; `run_query` runs *any* single statement on purpose |
-| `file_server.py` | `list_directory`, `read_file`, `write_file` | path policy testing; confined to its own root |
+Claude Desktop, LangGraph and HTTP clients: [docs/agents.md](docs/agents.md).
 
-Their data lives in `.cache/examples/` (git-ignored) unless `SQLITE_DB_PATH` /
-`FILE_SERVER_ROOT` say otherwise. Open one in the Inspector with
-`make inspect-example EXAMPLE=sqlite` (Windows: `.\make.ps1 inspect-example -Example sqlite`).
+## What the agent sees
+
+| Tool | Does |
+| --- | --- |
+| `search_tools(query, limit)` | returns the best-matching downstream tools (name, description, input schema, whether a call needs approval). Tools the policy denies outright are never shown. |
+| `call_tool(tool, arguments)` | validates the arguments against the tool's schema, applies the policy, asks for approval if needed, forwards the call, and returns the result (size-limited, flagged if it looks like a prompt injection). Denials are tool errors that name the rule. |
 
 ## Configuration
 
-- [`config/gateway.yaml`](config/gateway.yaml): the downstream servers (stdio or
-  Streamable HTTP), timeouts, and restart policy. The comments in the file document
-  every key.
-- [`config/policies.yaml`](config/policies.yaml): firewall rules (default deny).
+- [`config/gateway.yaml`](config/gateway.yaml): downstream servers (stdio or
+  Streamable HTTP), search, approval, audit, limits, how the agent connects.
+  Reference: [docs/configuration.md](docs/configuration.md).
+- [`config/policies.yaml`](config/policies.yaml): the firewall rules.
+  Guide: [docs/policies.md](docs/policies.md).
 
-Both are validated strictly at startup. A bad file stops the gateway with a
-readable report, never a stack trace mid-run:
+A bad file stops the gateway with a readable report, never a stack trace:
 
 ```text
 mcp-gateway: invalid configuration in config/gateway.yaml (2 problems):
@@ -72,38 +89,50 @@ mcp-gateway: invalid configuration in config/gateway.yaml (2 problems):
   - servers[0] (weather).command: Field required
 ```
 
-| Environment variable | Effect |
-| --- | --- |
-| `MCP_GATEWAY_CONFIG`, `MCP_GATEWAY_POLICIES` | paths to the two files |
-| `MCP_GATEWAY_LOG_LEVEL` | `DEBUG` ... `CRITICAL` (default `INFO`) |
-| `MCP_GATEWAY__<KEY>__<KEY>` | override a `gateway.yaml` value, e.g. `MCP_GATEWAY__SERVERS__WEATHER__ENABLED=false` |
-| `${VAR}` / `${VAR:-default}` in `gateway.yaml` | read secrets from the environment instead of the file |
+## Measured, not assumed
 
-`policies.yaml` has no environment overrides, so an environment variable cannot
-loosen the firewall. Secret values (`env`, `headers`) are never logged or shown
-in error messages.
+| | bge-small | **bge-base** (default) |
+| --- | --- | --- |
+| top-1 / top-3 accuracy | 80.0% / 88.9% | **82.2% / 95.6%** |
+| query latency p50 (CPU) | 6.8 ms | 18.5 ms |
+| memory (model + index) | 207 MiB | 528 MiB |
 
-A stdio downstream server does **not** inherit the gateway's environment: it
-gets a minimal safe set (`PATH` and similar) plus its own `env:` entries.
+45 queries over 35 tools (10 real, 25 realistic distractors), with BGE's query
+instruction; full report in [docs/search-eval.md](docs/search-eval.md),
+reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
+
+## Example downstream servers
+
+| Server | Tools | Used for |
+| --- | --- | --- |
+| `examples/weather_server.py` | `get_weather`, `get_forecast` | basic routing (fake, deterministic data) |
+| `examples/sqlite_server.py` | `list_tables`, `describe_table`, `run_query`, `add_note`, `delete_note` | SQL policy; `run_query` runs *any* statement on purpose |
+| `examples/file_server.py` | `list_directory`, `read_file`, `write_file` | path policy; confined to its own root |
 
 ## Everyday commands
 
 | Task | Linux / macOS | Windows |
 | --- | --- | --- |
-| Lint + format check | `make lint` | `.\make.ps1 lint` |
-| Auto-format | `make format` | `.\make.ps1 format` |
-| Type-check (mypy strict) | `make typecheck` | `.\make.ps1 typecheck` |
-| Tests | `make test` | `.\make.ps1 test` |
-| All three gates | `make check` | `.\make.ps1 check` |
-| Validate the config | `make check-config` | `.\make.ps1 check-config` |
-| Connect downstream and list tools | `make list-tools` | `.\make.ps1 list-tools` |
-| Run the gateway | `make run` | `.\make.ps1 run` |
-| Open MCP Inspector | `make inspect` | `.\make.ps1 inspect` |
+| Lint, type-check, test | `make check` | `.\make.ps1 check` |
+| Tests with the coverage gate | `make coverage` | `.\make.ps1 coverage` |
+| Dependency vulnerability scan | `make audit-deps` | `.\make.ps1 audit-deps` |
+| Search accuracy report | `make eval-search` | `.\make.ps1 eval-search` |
+| Run the gateway (stdio) | `make run` | `.\make.ps1 run` |
+| Open the Inspector | `make inspect` | `.\make.ps1 inspect` |
+| Docker image | `make docker` | `.\make.ps1 docker` |
 | Re-lock dependencies | `make lock` | `.\make.ps1 lock` |
 
-## Updating dependencies
+## Docs
 
-1. Edit the version ranges in `pyproject.toml`.
-2. Run `make lock` to regenerate `requirements.lock` (a universal, hashed lockfile
-   produced by the `uv` inside `.venv`, valid on Linux, macOS and Windows).
-3. Run `make setup` and `make check`, then commit both files.
+| | |
+| --- | --- |
+| [architecture.md](docs/architecture.md) | components and the request flow |
+| [configuration.md](docs/configuration.md) | every setting |
+| [policies.md](docs/policies.md) | writing rules, with recipes |
+| [agents.md](docs/agents.md) | Claude Code, Claude Desktop, LangGraph, HTTP |
+| [threat-model.md](docs/threat-model.md) | what is protected, from whom, and how |
+| [limitations.md](docs/limitations.md) | what it does not do |
+| [search-eval.md](docs/search-eval.md) | search accuracy, latency, memory |
+
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports:
+[SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md).

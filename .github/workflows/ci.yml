@@ -21,6 +21,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.12"]
+    env:
+      # Model-dependent tests (search accuracy, stdio end-to-end) must run here,
+      # not skip: a missing model is a CI failure.
+      MCP_GATEWAY_REQUIRE_MODEL: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,11 +37,81 @@ jobs:
       - name: Install pinned dependencies
         run: make deps PYTHON=python
 
+      - name: Cache embedding models
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: models-bge-base-small-v1.5
+
+      - name: Download embedding models
+        run: make models
+
       - name: Lint
         run: make lint
 
       - name: Type-check
         run: make typecheck
 
-      - name: Test
-        run: make test
+      - name: Test (with coverage gate on policy/ and server.py)
+        run: make coverage
+
+  # Windows has its own path rules (drive letters, device names, alternate data
+  # streams, case-insensitive paths), so the firewall is tested there too. GNU make
+  # is not a given on Windows runners, so this job uses make.ps1, which mirrors the
+  # Makefile. Runners are administrators, so the symlink tests run here as well.
+  check-windows:
+    name: windows-latest / py${{ matrix.python }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    env:
+      MCP_GATEWAY_REQUIRE_MODEL: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install pinned dependencies
+        run: .\make.ps1 deps
+
+      - name: Cache embedding models
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: models-bge-base-small-v1.5-windows
+
+      - name: Download embedding models
+        run: .\make.ps1 models
+
+      - name: Lint
+        run: .\make.ps1 lint
+
+      - name: Type-check
+        run: .\make.ps1 typecheck
+
+      - name: Test (with coverage gate on policy/ and server.py)
+        run: .\make.ps1 coverage
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: make deps PYTHON=python
+      - name: pip-audit
+        run: make audit-deps

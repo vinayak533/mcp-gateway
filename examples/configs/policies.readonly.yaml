@@ -1,0 +1,39 @@
+# A strict, read-only policy for the example servers: nothing can write,
+# delete or leave the sandbox, and nothing needs approval.
+version: 1
+default: deny
+
+rules:
+  - tool: weather.*
+    decision: allow
+    arguments:
+      city: {required: true, max_length: 80}
+    rate_limit: {max_calls: 60, per_seconds: 60, scope: session}
+
+  - tool: sqlite.list_tables
+    decision: allow
+  - tool: sqlite.describe_table
+    decision: allow
+    arguments:
+      table: {required: true, pattern: "[A-Za-z_][A-Za-z0-9_]{0,63}"}
+  - tool: sqlite.run_query
+    decision: allow
+    reason: Read-only queries only.
+    sql: {argument: sql, allowed_statements: [select], max_length: 2000}
+    arguments:
+      max_rows: {minimum: 1, maximum: 200}
+    rate_limit: {max_calls: 30, per_seconds: 60}
+
+  - tool: files.list_directory
+    decision: allow
+    paths:
+      - {argument: path, allowed_dirs: [../../.cache/examples/files]}
+  - tool: files.read_file
+    decision: allow
+    paths:
+      - {argument: path, allowed_dirs: [../../.cache/examples/files]}
+    arguments:
+      max_bytes: {maximum: 65536}
+
+  # Everything else (sqlite.add_note, sqlite.delete_note, files.write_file) has
+  # no rule and is therefore denied, and hidden from search.

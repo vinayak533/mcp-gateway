@@ -69,7 +69,22 @@ from mcp_gateway.policy.models import (
 
 log = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _project_root() -> Path:
+    """The source checkout when running from one, else the current directory.
+
+    From a checkout (``pip install -e .``) everything lives in the project folder.
+    From an installed wheel there is no project folder, so ``./config`` and
+    ``./.cache`` are relative to where the gateway is started (``/app`` in Docker).
+    """
+    if (_SOURCE_ROOT / "pyproject.toml").is_file():
+        return _SOURCE_ROOT
+    return Path.cwd()
+
+
+PROJECT_ROOT = _project_root()
 DEFAULT_MODEL_CACHE = PROJECT_ROOT / ".cache" / "models"
 DEFAULT_CONFIG_DIR = PROJECT_ROOT / "config"
 
@@ -281,10 +296,158 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
+def _resolve_against_base(value: Path, info: ValidationInfo) -> Path:
+    base = info.context.get("base_dir") if isinstance(info.context, dict) else None
+    if value.is_absolute() or not isinstance(base, Path):
+        return value
+    return (base / value).resolve()
+
+
+DEFAULT_MODEL = "BAAI/bge-base-en-v1.5"
+BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+
+
+class SearchSettings(_Strict):
+    """Semantic tool search (Phase 5). Defaults come from docs/search-eval.md."""
+
+    model: str = Field(DEFAULT_MODEL, description="FastEmbed model name.")
+    query_prefix: str = Field(
+        BGE_QUERY_INSTRUCTION,
+        description="Text prepended to every query before embedding (BGE's retrieval instruction).",
+    )
+    min_score: Annotated[float, Field(ge=-1.0, le=1.0)] = Field(
+        0.45, description="Hits below this cosine similarity are not returned."
+    )
+    default_limit: Annotated[int, Field(ge=1, le=50)] = 5
+    max_limit: Annotated[int, Field(ge=1, le=50)] = 10
+    allow_download: bool = Field(
+        False,
+        description=(
+            "Download the model at startup if it is not cached. Off by default so the gateway "
+            "never reaches the network on its own; run `make models` once instead."
+        ),
+    )
+    threads: Annotated[int, Field(ge=1)] | None = None
+
+    @model_validator(mode="after")
+    def _limits(self) -> Self:
+        if self.default_limit > self.max_limit:
+            raise ValueError("default_limit must be <= max_limit")
+        return self
+
+
+class PolicySettings(_Strict):
+    reload_seconds: Annotated[float, Field(ge=0)] = Field(
+        2.0, description="How often policies.yaml is checked for changes. 0 disables hot reload."
+    )
+
+
+ApprovalMethod = Literal["elicitation", "terminal", "web"]
+DEFAULT_APPROVAL_METHODS: tuple[ApprovalMethod, ...] = ("elicitation", "terminal")
+
+
+class WebApprovalSettings(_Strict):
+    host: str = "127.0.0.1"
+    port: Annotated[int, Field(ge=0, le=65535)] = 8765
+
+    @model_validator(mode="after")
+    def _local_only(self) -> Self:
+        if not _is_loopback(self.host):
+            raise ValueError("the approval page only binds to a loopback address")
+        return self
+
+
+class ApprovalSettings(_Strict):
+    """Human approval for ``require_approval`` rules (Phase 8)."""
+
+    methods: Annotated[list[ApprovalMethod], Field(min_length=1)] = Field(
+        default_factory=lambda: list(DEFAULT_APPROVAL_METHODS),
+        description="Tried in order; the first one available for the call is used. None: deny.",
+    )
+    timeout_seconds: PositiveFloat = Field(120.0, description="No answer in time means deny.")
+    web: WebApprovalSettings = Field(default_factory=WebApprovalSettings)
+
+    @field_validator("methods")
+    @classmethod
+    def _unique_methods(cls, value: list[ApprovalMethod]) -> list[ApprovalMethod]:
+        if len(set(value)) != len(value):
+            raise ValueError("methods has duplicates")
+        return value
+
+
+class AuditSettings(_Strict):
+    """Structured JSON audit log (Phase 9)."""
+
+    path: Path = Field(
+        Path("../logs/audit.jsonl"),
+        description="Relative paths resolve against gateway.yaml.",
+        validate_default=True,  # so the default resolves against gateway.yaml too, not the cwd
+    )
+    max_bytes: Annotated[int, Field(ge=1024)] = 10 * 1024 * 1024
+    backup_count: Annotated[int, Field(ge=1)] = 5
+    max_value_chars: Annotated[int, Field(ge=16)] = Field(
+        256, description="Longer argument values are truncated (with their sha256) in the log."
+    )
+
+    @field_validator("path")
+    @classmethod
+    def _resolve_path(cls, value: Path, info: ValidationInfo) -> Path:
+        return _resolve_against_base(value, info)
+
+
+class LimitSettings(_Strict):
+    """Size limits (Phase 10). Oversized arguments are denied; oversized results are cut."""
+
+    max_argument_bytes: Annotated[int, Field(ge=1024)] = 256 * 1024
+    max_result_bytes: Annotated[int, Field(ge=1024)] = 1024 * 1024
+    max_description_chars: Annotated[int, Field(ge=64)] = 2000
+    max_query_chars: Annotated[int, Field(ge=16)] = 1000
+
+
+class SecuritySettings(_Strict):
+    pin_tool_definitions: bool = Field(
+        True,
+        description=(
+            "Remember each tool's description and schema at first sight; if a server later "
+            "changes them, block the tool until the gateway restarts."
+        ),
+    )
+
+
+class ServeSettings(_Strict):
+    """How the agent reaches the gateway itself."""
+
+    transport: Literal["stdio", "streamable_http"] = "stdio"
+    host: str = "127.0.0.1"
+    port: Annotated[int, Field(ge=1, le=65535)] = 8080
+    auth_token: SecretStr | None = Field(
+        None, description="Bearer token the agent must send. Required for streamable_http."
+    )
+    allow_remote: bool = Field(False, description="Allow binding to a non-loopback address.")
+
+    @model_validator(mode="after")
+    def _secure_http(self) -> Self:
+        if self.transport != "streamable_http":
+            return self
+        token = self.auth_token.get_secret_value() if self.auth_token else ""
+        if len(token) < 16:  # noqa: PLR2004
+            raise ValueError("streamable_http needs an auth_token of at least 16 characters")
+        if not _is_loopback(self.host) and not self.allow_remote:
+            raise ValueError("binding to a non-loopback host needs allow_remote: true")
+        return self
+
+
 class GatewayConfig(_Strict):
     version: Literal[1] = 1
     defaults: ServerDefaults = Field(default_factory=ServerDefaults)
     servers: list[ServerConfig] = Field(default_factory=list)
+    search: SearchSettings = Field(default_factory=SearchSettings)
+    policy: PolicySettings = Field(default_factory=PolicySettings)
+    approval: ApprovalSettings = Field(default_factory=ApprovalSettings)
+    audit: AuditSettings = Field(default_factory=AuditSettings)
+    limits: LimitSettings = Field(default_factory=LimitSettings)
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
+    serve: ServeSettings = Field(default_factory=ServeSettings)
 
     @model_validator(mode="before")
     @classmethod
@@ -292,6 +455,8 @@ class GatewayConfig(_Strict):
         """Merge ``defaults`` into each server entry (server values win) and default
         ``transport`` to ``stdio``. Runs on raw data, so partial overrides such as
         ``timeouts: {call_seconds: 5}`` keep the other default timeouts."""
+        if isinstance(data, dict) and "audit" not in data:
+            data = {**data, "audit": {}}  # validated with the file's base_dir context
         if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
             return data
         defaults = data.get("defaults")
@@ -498,7 +663,7 @@ def _apply_overrides(
                 continue
             target, path = match, parts[2:]
 
-        keep_string = path[0] in ("env", "headers")
+        keep_string = path[0] in ("env", "headers") or path[-1] == "auth_token"
         value: Any = raw_value if keep_string else _parse_scalar(raw_value)
         for segment in path[:-1]:
             child = target.get(segment)
@@ -534,6 +699,14 @@ def _known_keys() -> set[str]:
         RestartPolicy,
         StdioServerConfig,
         HttpServerConfig,
+        SearchSettings,
+        PolicySettings,
+        ApprovalSettings,
+        WebApprovalSettings,
+        AuditSettings,
+        LimitSettings,
+        SecuritySettings,
+        ServeSettings,
         PolicyConfig,
         ToolRule,
         ArgumentConstraint,
@@ -648,3 +821,5 @@ def iter_secret_values(config: GatewayConfig) -> Iterator[str]:
             value = secret.get_secret_value()
             if value:
                 yield value
+    if config.serve.auth_token is not None and config.serve.auth_token.get_secret_value():
+        yield config.serve.auth_token.get_secret_value()

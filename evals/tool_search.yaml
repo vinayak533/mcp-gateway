@@ -1,0 +1,110 @@
+# Evaluation set for semantic tool search (Phase 5).
+#
+# The catalog is the 10 real tools of the three example servers (loaded from
+# examples/*.py at eval time) plus the distractor tools below, which look like
+# what a real deployment exposes: GitHub, Slack, calendar, mail, cloud drive,
+# a notes app and so on. Several distractors are deliberate near-misses for
+# the real tools (drive.search_files vs files.list_directory,
+# notes_app.create_note vs sqlite.add_note, analytics.run_report vs
+# sqlite.run_query, clock.current_time vs weather).
+#
+# `expect` is the one correct tool. Queries are phrased the way a user or an
+# agent would ask, mostly without the tool's own words. `negatives` should
+# match nothing in the catalog; they calibrate `search.min_score`.
+#
+# Run: make eval-search   (writes docs/search-eval.md)
+
+distractors:
+  - {name: github.create_issue, description: Open a new issue in a GitHub repository with a title and body., params: [repo, title, body, labels]}
+  - {name: github.list_pull_requests, description: List open pull requests for a GitHub repository., params: [repo, state]}
+  - {name: github.search_code, description: Search source code across GitHub repositories., params: [query, repo]}
+  - {name: github.merge_pull_request, description: Merge a pull request into its base branch., params: [repo, number, method]}
+  - {name: slack.send_message, description: Post a message to a Slack channel or user., params: [channel, text]}
+  - {name: slack.list_channels, description: List the Slack channels in the workspace., params: [limit]}
+  - {name: slack.search_messages, description: Search Slack message history., params: [query]}
+  - {name: calendar.create_event, description: Create a calendar event with attendees and a time., params: [title, start, end, attendees]}
+  - {name: calendar.list_events, description: List upcoming calendar events in a date range., params: [start, end]}
+  - {name: calendar.find_free_time, description: Find a free meeting slot for several people., params: [attendees, duration_minutes]}
+  - {name: mail.send_email, description: Send an email to one or more recipients., params: [to, subject, body]}
+  - {name: mail.search_inbox, description: Search received emails by sender, subject or text., params: [query]}
+  - {name: drive.upload_file, description: Upload a file to cloud storage (Google Drive)., params: [name, content, folder]}
+  - {name: drive.search_files, description: Search documents and files stored in Google Drive by name., params: [query]}
+  - {name: notes_app.create_note, description: Create a note in the user's personal notes app (synced to phone)., params: [title, text]}
+  - {name: analytics.run_report, description: Run a saved analytics report (page views, sessions) for a date range., params: [report_id, start, end]}
+  - {name: web.fetch_url, description: Download a web page and return its text., params: [url]}
+  - {name: web.search, description: Search the web and return result links., params: [query, count]}
+  - {name: maps.get_directions, description: Get driving or walking directions between two places., params: [origin, destination, mode]}
+  - {name: currency.convert, description: Convert an amount between currencies at today's rate., params: [amount, from_currency, to_currency]}
+  - {name: translate.translate_text, description: Translate text into another language., params: [text, target_language]}
+  - {name: clock.current_time, description: Current local time and date in a city or time zone., params: [city]}
+  - {name: stocks.get_quote, description: Latest stock price for a ticker symbol., params: [symbol]}
+  - {name: jira.create_ticket, description: Create a Jira ticket in a project., params: [project, summary, description]}
+  - {name: shell.run_command, description: Run a shell command on the host and return its output., params: [command, timeout]}
+
+queries:
+  # weather.get_weather
+  - {q: "what's the weather like in Paris right now", expect: weather.get_weather}
+  - {q: "is it raining in London?", expect: weather.get_weather}
+  - {q: "current temperature in Tokyo in fahrenheit", expect: weather.get_weather}
+  - {q: "how humid is it in Bengaluru today", expect: weather.get_weather}
+  - {q: "do I need a jacket in New York", expect: weather.get_weather}
+  # weather.get_forecast
+  - {q: "5 day forecast for Berlin", expect: weather.get_forecast}
+  - {q: "will it snow in Oslo later this week", expect: weather.get_forecast}
+  - {q: "weather outlook for the next few days in Madrid", expect: weather.get_forecast}
+  - {q: "what will the weather be tomorrow and the day after in Rome", expect: weather.get_forecast}
+  # sqlite.list_tables
+  - {q: "which tables are in the database", expect: sqlite.list_tables}
+  - {q: "show me the database schema overview, all table names", expect: sqlite.list_tables}
+  - {q: "what data is stored in the sample db", expect: sqlite.list_tables}
+  # sqlite.describe_table
+  - {q: "what columns does the customers table have", expect: sqlite.describe_table}
+  - {q: "describe the structure of the orders table", expect: sqlite.describe_table}
+  - {q: "is the email column of customers nullable", expect: sqlite.describe_table}
+  # sqlite.run_query
+  - {q: "run SELECT count(*) FROM orders", expect: sqlite.run_query}
+  - {q: "how many customers live in London? query the database", expect: sqlite.run_query}
+  - {q: "total order amount per customer from the db", expect: sqlite.run_query}
+  - {q: "execute a sql statement", expect: sqlite.run_query}
+  # sqlite.add_note
+  - {q: "save a note in the database titled 'todo' saying call Ben", expect: sqlite.add_note}
+  - {q: "insert a new row into the notes table", expect: sqlite.add_note}
+  - {q: "add a note to the sqlite db", expect: sqlite.add_note}
+  # sqlite.delete_note
+  - {q: "delete note number 3", expect: sqlite.delete_note}
+  - {q: "remove the welcome note from the notes table", expect: sqlite.delete_note}
+  - {q: "erase a note by its id", expect: sqlite.delete_note}
+  # files.list_directory
+  - {q: "what files are in the sandbox folder", expect: files.list_directory}
+  - {q: "list the contents of the reports directory", expect: files.list_directory}
+  - {q: "show me the folder listing", expect: files.list_directory}
+  # files.read_file
+  - {q: "open hello.txt and show me what it says", expect: files.read_file}
+  - {q: "read the contents of notes/todo.md", expect: files.read_file}
+  - {q: "print the text of a local file", expect: files.read_file}
+  # files.write_file
+  - {q: "write 'hello' to a file called out.txt", expect: files.write_file}
+  - {q: "save this text to disk as summary.md", expect: files.write_file}
+  - {q: "create a new text file with the report in it", expect: files.write_file}
+  - {q: "overwrite config.txt with new contents", expect: files.write_file}
+  # distractors (the search must not pull the example tools instead)
+  - {q: "open an issue about the login bug in our repo", expect: github.create_issue}
+  - {q: "tell the team in #general that the deploy is done", expect: slack.send_message}
+  - {q: "schedule a meeting with Asha tomorrow at 3pm", expect: calendar.create_event}
+  - {q: "email Ben the quarterly numbers", expect: mail.send_email}
+  - {q: "find the budget spreadsheet in my google drive", expect: drive.search_files}
+  - {q: "what time is it in Tokyo", expect: clock.current_time}
+  - {q: "convert 100 euros to dollars", expect: currency.convert}
+  - {q: "how do I get from the station to the museum", expect: maps.get_directions}
+  - {q: "jot down 'buy milk' in my phone notes", expect: notes_app.create_note}
+  - {q: "how many page views did we get last week", expect: analytics.run_report}
+
+negatives:
+  - "book a flight to Rome next Friday"
+  - "what's the capital of Australia"
+  - "play some jazz music"
+  - "order a large pizza"
+  - "turn off the living room lights"
+  - "write me a haiku about autumn"
+  - "suggest a name for my new cat"
+  - "recommend a good sci-fi novel"

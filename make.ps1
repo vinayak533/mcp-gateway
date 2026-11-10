@@ -42,7 +42,10 @@ $tasks = [ordered]@{
     }
     node      = { Invoke-Step 'npm' @('ci') }
     hooks     = { Invoke-Step "$Bin\pre-commit.exe" @('install') }
-    setup     = { & $tasks.deps; & $tasks.node; & $tasks.hooks }
+    models    = {
+        Invoke-Step $Py @('scripts\download_models.py', 'BAAI/bge-base-en-v1.5', 'BAAI/bge-small-en-v1.5')
+    }
+    setup     = { & $tasks.deps; & $tasks.node; & $tasks.hooks; & $tasks.models }
     lock      = {
         Invoke-Step "$Bin\uv.exe" @('pip', 'compile', 'pyproject.toml', '--extra', 'dev',
             '--universal', '--python-version', '3.11', '--generate-hashes',
@@ -58,7 +61,16 @@ $tasks = [ordered]@{
     }
     typecheck = { Invoke-Step "$Bin\mypy.exe" @() }
     test      = { Invoke-Step "$Bin\pytest.exe" @() }
+    coverage  = {
+        Invoke-Step "$Bin\pytest.exe" @('--cov', '--cov-report=term')
+        Invoke-Step "$Bin\coverage.exe" @('report', '--include=*/mcp_gateway/policy/*,*/mcp_gateway/server.py', '--fail-under=85')
+    }
     check     = { & $tasks.lint; & $tasks.typecheck; & $tasks.test }
+    'audit-deps'  = {
+        Invoke-Step "$Bin\pip-audit.exe" @('--strict', '--require-hashes', '--disable-pip', '--cache-dir', '.cache/pip-audit', '-r', 'requirements.lock')
+    }
+    'eval-search' = { Invoke-Step $Py @('evals\search_eval.py', '--out', 'docs\search-eval.md') }
+    docker    = { Invoke-Step 'docker' @('build', '-t', 'mcp-gateway:latest', '.') }
     run       = { Invoke-Step $Py @('-m', 'mcp_gateway') }
     'check-config' = { Invoke-Step $Py @('-m', 'mcp_gateway', '--check') }
     'list-tools'   = { Invoke-Step $Py @('-m', 'mcp_gateway', '--list-tools') }

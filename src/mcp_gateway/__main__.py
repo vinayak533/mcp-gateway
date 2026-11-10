@@ -28,15 +28,25 @@ log = logging.getLogger("mcp_gateway")
 EXIT_OK = 0
 EXIT_UNHEALTHY = 1
 EXIT_CONFIG = 2
+EXIT_STARTUP = 3
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-gateway",
-        description="Local MCP security gateway: tool search, policy firewall, approvals, audit.",
+        description=(
+            "Local MCP security gateway: semantic tool search, a default-deny policy "
+            "firewall, human approvals and an audit log. With no mode flag it serves MCP "
+            "(stdio by default, or Streamable HTTP per gateway.yaml's serve: section)."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"mcp-gateway {__version__}")
-    parser.add_argument("--config", type=Path, help="gateway.yaml (env: MCP_GATEWAY_CONFIG)")
+    parser.add_argument(
+        "--config",
+        "--gateway-config",
+        type=Path,
+        help="gateway.yaml (env: MCP_GATEWAY_CONFIG)",
+    )
     parser.add_argument("--policies", type=Path, help="policies.yaml (env: MCP_GATEWAY_POLICIES)")
     parser.add_argument(
         "--log-level",
@@ -100,7 +110,23 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
     if args.list_tools:
         return anyio.run(_list_tools, loaded)
-    log.info("mcp-gateway: the agent-facing server is not implemented yet (Phase 6)")
+    return _serve(loaded)
+
+
+def _serve(loaded: LoadedConfig) -> int:
+    from mcp_gateway.index import ModelUnavailableError  # noqa: PLC0415
+    from mcp_gateway.server import run  # noqa: PLC0415
+
+    try:
+        anyio.run(run, loaded)
+    except ModelUnavailableError as exc:
+        sys.stderr.write(f"mcp-gateway: {exc}\n")
+        return EXIT_STARTUP
+    except OSError as exc:
+        sys.stderr.write(f"mcp-gateway: startup failed: {exc}\n")
+        return EXIT_STARTUP
+    except KeyboardInterrupt:
+        pass
     return EXIT_OK
 
 

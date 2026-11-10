@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-gateway"
-version = "0.0.1"
+version = "0.1.0"
 description = "A local MCP security gateway: semantic tool search, a default-deny policy firewall, human approvals, and an audit log."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,7 +16,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Topic :: Security",
 ]
+keywords = ["mcp", "model-context-protocol", "security", "gateway", "firewall", "llm", "agents"]
 # Ranges here say what the code is compatible with. The exact, hashed versions
 # that actually get installed live in requirements.lock (see `make lock`).
 dependencies = [
@@ -29,6 +33,11 @@ dependencies = [
     "pyyaml>=6.0.3,<7",
     # The HTTP client the mcp SDK uses; needed directly to send auth headers downstream.
     "httpx2>=2.16,<3",
+    # Imported directly (all are already dependencies of mcp).
+    "jsonschema>=4.26,<5",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.54,<1",
+    "anyio>=4.16,<5",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +48,9 @@ dev = [
     "mypy>=2.4,<3",
     "pre-commit>=4.7,<5",
     "types-pyyaml>=6.0.12",
+    "types-jsonschema>=4.26",
+    "pytest-cov>=7.0,<8",
+    "pip-audit>=2.10,<3",
     # uv is a dev dependency so the lockfile can be regenerated from inside .venv
     # without a global install.
     "uv>=0.13.7,<0.14",
@@ -80,6 +92,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Policy checks are flat lists of "if bad: return reason"; splitting them hides the order.
+"src/mcp_gateway/policy/*.py" = ["PLR0911", "PLR0912"]
 "tests/**" = [
     "S101",     # assert is how pytest works
     "PLR2004",  # magic values are fine in tests
@@ -95,8 +109,8 @@ docstring-code-format = true
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests", "examples", "scripts"]
-mypy_path = "src,examples,tests/servers"
+files = ["src", "tests", "examples", "scripts", "evals"]
+mypy_path = "src,examples,tests/servers,evals"
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -115,7 +129,24 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # Example and test servers are scripts, not packages; tests import them by name.
-pythonpath = ["examples", "tests/servers"]
+pythonpath = ["examples", "tests/servers", "evals"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
 filterwarnings = ["error"]
+markers = [
+    "model: needs the real BGE model in .cache/models (skipped if absent, unless MCP_GATEWAY_REQUIRE_MODEL=1)",
+]
+
+# --------------------------------------------------------------------------- #
+# coverage (make coverage): the firewall and the server must stay >= 85%
+# --------------------------------------------------------------------------- #
+[tool.coverage.run]
+source = ["mcp_gateway"]
+branch = true
+# Downstream servers and the gateway subprocess in test_e2e are separate
+# processes; their coverage is not collected.
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_also = ['if TYPE_CHECKING:', 'raise NotImplementedError', ': \.\.\.$']

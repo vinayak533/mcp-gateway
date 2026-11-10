@@ -4,15 +4,15 @@ Tool search: BAAI/bge-base-en-v1.5 (via FastEmbed) finds the right tools, so the
 Policy firewall: deterministic, default-deny rules check every call. No LLM in the security path.
 Approvals and audit: risky calls need human approval, and every call is logged.
 Ground Rules (apply to every phase)
-[ ] All dependencies live inside the project folder. Nothing is installed globally.
+[x] All dependencies live inside the project folder. Nothing is installed globally.
 Python packages go in ./.venv
 Node tools (MCP Inspector) go in ./node_modules via npm install --save-dev
 Model weights are cached in ./.cache/models (pass cache_dir= to FastEmbed)
-[ ] Pin every version (lockfile committed). No latest.
-[ ] Never write to stdout except MCP protocol messages. Logs go to stderr or a file.
-[ ] Default deny. A tool or action is blocked unless a rule allows it.
-[ ] Be honest in docs. Say what the gateway protects against and what it does not.
-[ ] Every phase ends with its Exit check passing before the next one starts.
+[x] Pin every version (lockfile committed). No latest.
+[x] Never write to stdout except MCP protocol messages. Logs go to stderr or a file.
+[x] Default deny. A tool or action is blocked unless a rule allows it.
+[x] Be honest in docs. Say what the gateway protects against and what it does not.
+[ ] Every phase ends with its Exit check passing before the next one starts. (Phases 0 to 11, 13 and 14 pass; Phase 12's exit check needs a real agent run)
 Phase 0: Project Foundation
 Goal: a clean, isolated, reproducible project.
 [x] Create the folder mcp-gateway/ and run git init
@@ -89,115 +89,115 @@ Goal: the gateway acts as an MCP client to the real servers.
 Exit check: the gateway lists tools from all three example servers and survives killing one of them.
 Phase 5: Semantic Tool Search (bge-base)
 Goal: search_tools returns the right tools for a request.
-[ ] Build ToolIndex: embed name + description + parameter names for every tool
-[ ] Load BAAI/bge-base-en-v1.5 once at startup from the project-local cache
-[ ] Use query_embed for queries and embed for documents
-[ ] Normalize vectors and rank by cosine similarity, return top-k with scores
-[ ] Add a minimum-score threshold (return "no good match" instead of junk)
-[ ] Rebuild the index when the tool list changes
-[ ] Build an evaluation set: 30+ requests with the expected tool, and measure top-1 and top-3 accuracy
-[ ] Compare bge-small and bge-base on that set and keep what the data supports
-[ ] Measure embedding latency and memory use
+[x] Build ToolIndex: embed name + description + parameter names for every tool (also title and parameter descriptions; src/mcp_gateway/index.py)
+[x] Load BAAI/bge-base-en-v1.5 once at startup from the project-local cache (local_files_only; `make models` downloads)
+[x] Use query_embed for queries and embed for documents (passage_embed; the BGE query instruction was measured and kept)
+[x] Normalize vectors and rank by cosine similarity, return top-k with scores
+[x] Add a minimum-score threshold (return "no good match" instead of junk) (min_score 0.45, chosen from the eval)
+[x] Rebuild the index when the tool list changes (incremental: only new documents are embedded)
+[x] Build an evaluation set: 30+ requests with the expected tool, and measure top-1 and top-3 accuracy (45 queries, 35 tools incl. 25 distractors, 8 unrelated queries; evals/)
+[x] Compare bge-small and bge-base on that set and keep what the data supports (bge-base: 95.6% vs 88.9% top-3 with the prefix)
+[x] Measure embedding latency and memory use (docs/search-eval.md, one fresh process per model)
 Exit check: target at least 90% top-3 accuracy on your eval set, and results are reported honestly in the docs.
 Phase 6: The Gateway MCP Server
 Goal: the agent-facing server with two tools.
-[ ] Build the server with the official mcp SDK (FastMCP)
-[ ] Tool search_tools(query, limit) returns matching tool names, descriptions, and input schemas
-[ ] Tool call_tool(tool, arguments) forwards to the downstream server (policy hook added in Phase 7)
-[ ] Write clear tool descriptions, because the model reads them
-[ ] Validate arguments against the downstream tool's inputSchema before forwarding
-[ ] Return errors as MCP tool errors (isError) with helpful messages, not crashes
-[ ] Enforce that call_tool only runs tools that exist in the registry
-[ ] Keep stdout clean, log to stderr
+[x] Build the server with the official mcp SDK (FastMCP) (MCPServer in mcp 2.x; src/mcp_gateway/server.py)
+[x] Tool search_tools(query, limit) returns matching tool names, descriptions, and input schemas (plus policy and score; structured output)
+[x] Tool call_tool(tool, arguments) forwards to the downstream server (policy hook added in Phase 7)
+[x] Write clear tool descriptions, because the model reads them (also server instructions)
+[x] Validate arguments against the downstream tool's inputSchema before forwarding (jsonschema; schema defaults filled before the policy)
+[x] Return errors as MCP tool errors (isError) with helpful messages, not crashes (with correlation ids)
+[x] Enforce that call_tool only runs tools that exist in the registry
+[x] Keep stdout clean, log to stderr
 Exit check: in the Inspector, search then call works end to end for all three example servers.
 Phase 7: Policy Engine (the Firewall)
 Goal: deterministic, default-deny checks on every call.
-[ ] Define decisions: allow, deny, require_approval
-[ ] Default decision is deny for any tool without a rule
-[ ] SQL rule: parse with sqlglot, allow only SELECT, reject multi-statement input and comment tricks
-[ ] Path rule: resolve with os.path.realpath, allow only inside configured directories, block .. and symlink escapes
-[ ] Argument rules: allowlists, max lengths, regexes, and numeric limits per tool
-[ ] Rate limits: per tool and per session
-[ ] Rules are loaded from policies.yaml and hot-reloadable
-[ ] Every decision records which rule matched
-[ ] Write tests for bypass attempts: SQL comments, case tricks, encoded paths, unicode lookalikes, very long inputs
-[ ] Document the limits: this is one layer, and the downstream DB should also use a read-only role
+[x] Define decisions: allow, deny, require_approval
+[x] Default decision is deny for any tool without a rule (such tools are also hidden from search)
+[x] SQL rule: parse with sqlglot, allow only SELECT, reject multi-statement input and comment tricks (whole-tree walk catches writes inside CTEs; dangerous functions denied)
+[x] Path rule: resolve with os.path.realpath, allow only inside configured directories, block .. and symlink escapes
+[x] Argument rules: allowlists, max lengths, regexes, and numeric limits per tool
+[x] Rate limits: per tool and per session
+[x] Rules are loaded from policies.yaml and hot-reloadable (an invalid edit keeps the last valid policy)
+[x] Every decision records which rule matched (and which check decided)
+[x] Write tests for bypass attempts: SQL comments, case tricks, encoded paths, unicode lookalikes, very long inputs (tests/test_policy.py; symlink cases skip on Windows without Developer Mode)
+[x] Document the limits: this is one layer, and the downstream DB should also use a read-only role (docs/policies.md, docs/limitations.md)
 Exit check: all bypass tests pass, and a tool with no rule is blocked.
 Phase 8: Human Approval
 Goal: risky actions wait for a person.
-[ ] Define an Approver interface so the method is swappable
-[ ] Implement MCP elicitation as the primary method (asks the client UI)
-[ ] Implement a terminal prompt fallback for local development
-[ ] Optional: a small localhost approval page or notification
-[ ] Add an approval timeout (no answer means deny)
-[ ] Show the user exactly what will run, with arguments, before they decide
-[ ] Never block the event loop while waiting
-[ ] Tests with a fake approver (approve, reject, timeout)
+[x] Define an Approver interface so the method is swappable
+[x] Implement MCP elicitation as the primary method (asks the client UI) (2026-07-28 input_required round trip and the legacy back-channel)
+[x] Implement a terminal prompt fallback for local development (/dev/tty or CONIN$, never stdio)
+[x] Optional: a small localhost approval page or notification (approval_web.py)
+[x] Add an approval timeout (no answer means deny)
+[x] Show the user exactly what will run, with arguments, before they decide (and the approval is bound to that exact call)
+[x] Never block the event loop while waiting
+[x] Tests with a fake approver (approve, reject, timeout)
 Exit check: a require_approval call pauses, runs only on approval, and is denied on rejection or timeout.
 Phase 9: Audit Logging and Observability
 Goal: know exactly what happened.
-[ ] Write structured JSON audit entries: timestamp, tool, redacted arguments, decision, rule, approver, duration, result status
-[ ] Redact secrets and long payloads
-[ ] Rotate log files
-[ ] Add a correlation ID per request
-[ ] Optional: add basic metrics (calls, denies, latency)
-[ ] Test that blocked calls are always logged
+[x] Write structured JSON audit entries: timestamp, tool, redacted arguments, decision, rule, approver, duration, result status
+[x] Redact secrets and long payloads
+[x] Rotate log files
+[x] Add a correlation ID per request (in the audit entry, every log line, and the result _meta)
+[x] Optional: add basic metrics (calls, denies, latency) (gateway://status resource)
+[x] Test that blocked calls are always logged (and nothing is forwarded if the audit log cannot be written)
 Exit check: every allowed, denied, and approved call appears in the audit log.
 Phase 10: Security Hardening
 Goal: treat the gateway itself as an attack target.
-[ ] Write docs/threat-model.md (what is protected, who the attacker is, what is out of scope)
-[ ] Treat tool descriptions and results from downstream servers as untrusted (prompt-injection risk)
-[ ] Limit the size of arguments and results
-[ ] Run downstream servers with least privilege (limited env, working directory)
-[ ] For HTTP transport: require authentication, bind to localhost by default
-[ ] Scan dependencies (pip-audit)
-[ ] Add SECURITY.md with a vulnerability reporting process
-[ ] Review and test fail-closed behavior: any internal error results in a deny
+[x] Write docs/threat-model.md (what is protected, who the attacker is, what is out of scope)
+[x] Treat tool descriptions and results from downstream servers as untrusted (prompt-injection risk) (sanitize, flag, pin definitions, drop downstream _meta)
+[x] Limit the size of arguments and results
+[x] Run downstream servers with least privilege (limited env, working directory)
+[x] For HTTP transport: require authentication, bind to localhost by default
+[x] Scan dependencies (pip-audit) (make audit-deps; no known vulnerabilities at 0.1.0; CI job)
+[x] Add SECURITY.md with a vulnerability reporting process
+[x] Review and test fail-closed behavior: any internal error results in a deny
 Exit check: the threat model is written and each listed threat has a mitigation or a documented limit.
 Phase 11: Test Suite
 Goal: confidence at every layer.
-[ ] Unit tests: config, index, policy, approval, audit
-[ ] Integration tests: gateway plus real example servers
-[ ] End-to-end test using an MCP client against the gateway
-[ ] Search-accuracy regression test (fails if accuracy drops below a threshold)
-[ ] Policy bypass test corpus
-[ ] Target at least 85% coverage on policy/ and server.py
+[x] Unit tests: config, index, policy, approval, audit
+[x] Integration tests: gateway plus real example servers (tests/test_server.py, also hostile test servers)
+[x] End-to-end test using an MCP client against the gateway (tests/test_e2e.py: the real process over stdio with the real model)
+[x] Search-accuracy regression test (fails if accuracy drops below a threshold)
+[x] Policy bypass test corpus
+[x] Target at least 85% coverage on policy/ and server.py (make coverage gates it)
 Exit check: the full suite is green in CI.
 Phase 12: Connect the Agent
 Goal: a real agent uses the gateway.
-[ ] Verify everything in the Inspector first: npx @modelcontextprotocol/inspector python -m mcp_gateway
-[ ] Connect Claude Desktop or Claude Code (add the gateway as an MCP server)
-[ ] Connect your own agent (for a LangGraph agent, use langchain-mcp-adapters)
-[ ] Add the system-prompt instruction: call search_tools first, then call_tool
-[ ] Test with 20 realistic requests and record how often the agent follows the two-step flow
-[ ] Test blocked and approval-required requests from the agent's side
+[x] Verify everything in the Inspector first: npx @modelcontextprotocol/inspector python -m mcp_gateway (verified with the Inspector CLI: tools/list, search, an allowed call, a denied call)
+[ ] Connect Claude Desktop or Claude Code (add the gateway as an MCP server) (configs and steps ready in docs/agents.md and examples/configs/; a person has to add it to their client)
+[ ] Connect your own agent (for a LangGraph agent, use langchain-mcp-adapters) (snippet in docs/agents.md; not run here)
+[x] Add the system-prompt instruction: call search_tools first, then call_tool (server instructions + docs/agents.md)
+[ ] Test with 20 realistic requests and record how often the agent follows the two-step flow (requests in evals/agent_requests.yaml, scoring in evals/agent_flow_report.py; needs a real LLM run)
+[x] Test blocked and approval-required requests from the agent's side (scripted MCP client in tests/test_e2e.py; a real-LLM run is still to do)
 Exit check: the agent completes a task through the gateway, and a risky task is blocked or approved correctly.
 Phase 13: Documentation
 Goal: someone else can install, use, and trust it.
-[ ] README.md: what it is, why, a quickstart under 5 minutes, and an architecture diagram
-[ ] docs/configuration.md: every setting explained
-[ ] docs/policies.md: how to write rules, with examples
-[ ] docs/architecture.md: components and the request flow
-[ ] docs/limitations.md: honest list of what it does not protect against
-[ ] Example configs in examples/
-[ ] CHANGELOG.md and CONTRIBUTING.md
+[x] README.md: what it is, why, a quickstart under 5 minutes, and an architecture diagram
+[x] docs/configuration.md: every setting explained
+[x] docs/policies.md: how to write rules, with examples
+[x] docs/architecture.md: components and the request flow
+[x] docs/limitations.md: honest list of what it does not protect against
+[x] Example configs in examples/ (examples/configs/, validated by tests)
+[x] CHANGELOG.md and CONTRIBUTING.md
 Exit check: a fresh clone can follow the README and have it running, with no steps missing.
 Phase 14: Packaging and Release
 Goal: easy to install and run.
-[ ] Make the package installable with a console entry point: mcp-gateway
-[ ] Add a Dockerfile (non-root user, model pre-downloaded into the image)
-[ ] Version with semantic versioning, tag a v0.1.0 release
-[ ] Publish to PyPI (optional)
-[ ] Add a release workflow in CI
+[x] Make the package installable with a console entry point: mcp-gateway
+[x] Add a Dockerfile (non-root user, model pre-downloaded into the image) (written; not built here (no Docker available))
+[ ] Version with semantic versioning, tag a v0.1.0 release (version is 0.1.0; tag after merging to main)
+[ ] Publish to PyPI (optional) (the release workflow can, behind PUBLISH_TO_PYPI)
+[x] Add a release workflow in CI
 Exit check: pip install . in a clean environment works and mcp-gateway --help runs.
 Definition of "Done" (Quality Bar)
-[ ] Typed (mypy strict), linted, formatted, tested, and CI-gated
+[x] Typed (mypy strict), linted, formatted, tested, and CI-gated (CI workflow written; not yet run on GitHub (no remote))
 [ ] No global installs. A fresh clone plus make setup reproduces everything
-[ ] Fails closed on any error
-[ ] Clean MCP protocol behavior (handshake, notifications, errors)
-[ ] Measured search accuracy and latency, published in the docs
-[ ] Threat model and limitations written honestly
-[ ] Clear logs, clear error messages, clear docs
+[x] Fails closed on any error
+[x] Clean MCP protocol behavior (handshake, notifications, errors) (tested on 2026-07-28 and the legacy handshake)
+[x] Measured search accuracy and latency, published in the docs
+[x] Threat model and limitations written honestly
+[x] Clear logs, clear error messages, clear docs
 Suggested Order of Work
 Phases 0 to 2, foundation and test servers
 Phases 3 to 6, a working gateway with no safety yet

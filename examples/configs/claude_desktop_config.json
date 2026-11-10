@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "mcp-gateway": {
+      "command": "/absolute/path/to/mcp-gateway/.venv/bin/python",
+      "args": ["-m", "mcp_gateway"],
+      "env": {
+        "MCP_GATEWAY_LOG_LEVEL": "INFO"
+      }
+    }
+  }
+}

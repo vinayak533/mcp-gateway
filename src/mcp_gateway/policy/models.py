@@ -1,11 +1,9 @@
 """Typed schema for ``config/policies.yaml``.
 
-These models only describe and validate the rules. The engine that enforces
-them (SQL parsing, path resolution, rate limiting) is Phase 7. Until then the
-gateway does not enforce anything; it only refuses to start with a malformed
-policy file.
+These models describe and validate the rules; :mod:`mcp_gateway.policy.engine`
+enforces them.
 
-Semantics the engine will implement:
+Semantics:
 
 * A call is **denied** unless exactly one rule matches its tool. ``default`` can
   only be ``deny``.
@@ -35,10 +33,15 @@ from pydantic import (
 
 Decision = Literal["allow", "deny", "require_approval"]
 SqlStatement = Literal["select", "insert", "update", "delete"]
+SqlDialect = Literal["sqlite", "postgres", "mysql", "duckdb", "tsql", "bigquery", "snowflake"]
 
 # "<server>.<tool>" or "<server>.*". Server names match gateway.yaml's rule;
 # tool names follow the MCP spec's recommended charset.
-TOOL_PATTERN = r"^[a-z][a-z0-9_-]{0,31}\.(\*|[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127})$"
+_SERVER_PART = r"[a-z][a-z0-9_-]{0,31}"
+_TOOL_PART = r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}"
+TOOL_PATTERN = rf"^{_SERVER_PART}\.(\*|{_TOOL_PART})$"
+QUALIFIED_TOOL_NAME = re.compile(rf"{_SERVER_PART}\.{_TOOL_PART}")
+"""A concrete ``<server>.<tool>`` name (no wildcard); use with ``fullmatch``."""
 ScalarValue = str | int | float | bool
 
 
@@ -88,6 +91,14 @@ class SqlRule(_Strict):
     argument: str = "sql"
     allowed_statements: Annotated[list[SqlStatement], Field(min_length=1)] = ["select"]
     max_length: PositiveInt = 10_000
+    dialect: SqlDialect = Field("sqlite", description="sqlglot dialect of the downstream database.")
+    allow_comments: bool = Field(
+        False, description="SQL comments are rejected by default: they hide intent from reviewers."
+    )
+    deny_functions: list[str] = Field(
+        default_factory=list,
+        description="Extra function names to reject, on top of the built-in dangerous ones.",
+    )
 
     @field_validator("allowed_statements")
     @classmethod

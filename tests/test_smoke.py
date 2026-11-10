@@ -17,7 +17,7 @@ from mcp_gateway.logging_setup import configure_logging
 
 
 def test_version_is_exposed() -> None:
-    assert mcp_gateway.__version__ == "0.0.1"
+    assert mcp_gateway.__version__ == "0.1.0"
 
 
 def test_logging_goes_to_given_stream_not_stdout(capsys: pytest.CaptureFixture[str]) -> None:
@@ -35,16 +35,33 @@ def test_logging_refuses_stdout() -> None:
 
 
 def test_entry_point_keeps_stdout_clean() -> None:
-    """`python -m mcp_gateway` must print nothing to stdout (it is the MCP channel)."""
+    """`python -m mcp_gateway` must print nothing to stdout (it is the MCP channel).
+
+    stdin is closed at once, so the gateway starts (servers, model), sees EOF and
+    exits. Without a cached model it exits 3 with a message: still nothing on stdout.
+    """
     proc = subprocess.run(
         [sys.executable, "-m", "mcp_gateway"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert proc.stdout == ""
+    assert proc.returncode in (0, 3), proc.stderr
+    assert "mcp-gateway" in proc.stderr
+
+
+def test_help_runs() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "mcp_gateway", "--help"],
         capture_output=True,
         text=True,
         timeout=30,
         check=True,
     )
-    assert proc.stdout == ""
-    assert "mcp-gateway" in proc.stderr
+    assert "policy" in proc.stdout
 
 
 def test_model_cache_defaults_inside_project(monkeypatch: pytest.MonkeyPatch) -> None:

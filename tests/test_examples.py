@@ -238,3 +238,20 @@ async def test_files_refuses_symlink_escape(example_data: dict[str, Path]) -> No
     err, text = await call(file_server, "read_file", path="link.txt")
     assert err
     assert "outside the server root" in text
+
+
+def test_agent_flow_report_scores_the_two_step_flow() -> None:
+    from agent_flow_report import analyse  # noqa: PLC0415
+
+    entries: list[dict[str, Any]] = [
+        {"event": "search", "results": ["weather.get_weather"]},
+        {"event": "call", "tool": "weather.get_weather", "status": "ok"},
+        {"event": "call", "tool": "sqlite.run_query", "status": "denied"},  # no search first
+        {"event": "search", "results": ["sqlite.add_note"]},
+        {"event": "call", "tool": "sqlite.add_note", "status": "approval_pending"},
+        {"event": "call", "tool": "sqlite.add_note", "status": "ok"},
+    ]
+    report = analyse(entries)
+    assert report.calls == 3
+    assert report.searched_first == 2
+    assert report.off_flow == ["sqlite.run_query"]

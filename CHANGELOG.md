@@ -5,6 +5,51 @@ All notable changes are recorded here. The project follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-09
+
+First usable release: the gateway enforces policy, asks for approvals and
+audits every call.
+
+### Added
+- Phase 5: semantic tool search (`index.py`): BGE embeddings via FastEmbed,
+  loaded once from `.cache/models`, query/passage encoders, cosine ranking,
+  `min_score` "no good match", incremental re-indexing on `tools/list_changed`.
+  Evaluation set of 45 queries over 35 tools (`evals/`), bge-small vs bge-base
+  comparison with latency and memory (`docs/search-eval.md`). Default:
+  bge-base with BGE's query instruction, `min_score: 0.45`.
+- Phase 6: the agent-facing MCP server (`server.py`) with `search_tools` and
+  `call_tool`: schema validation and default filling before the policy, MCP
+  tool errors with correlation ids, a `gateway://status` resource. The CLI now
+  serves by default (stdio, or Streamable HTTP per `serve:`).
+- Phase 7: the policy engine (`policy/`): default deny, exact-over-wildcard
+  matching, argument rules, a sqlglot SQL rule with a whole-tree walk, a path
+  rule (realpath, `..`, encodings, Unicode, Windows tricks), sliding-window
+  rate limits per tool or session, hot reload that keeps the last valid policy.
+- Phase 8: approvals (`approval.py`, `approval_web.py`): MCP elicitation
+  (2026-07-28 multi-round-trip and legacy back-channel), terminal, and a
+  localhost page; timeouts deny; approvals are bound to the exact call.
+- Phase 9: JSON Lines audit log (`audit.py`) with redaction, rotation, a
+  `forward` entry before every downstream call, correlation ids in logs, and
+  in-memory metrics.
+- Phase 10: untrusted-text handling (`sanitize.py`), tool-definition pinning,
+  size limits, bearer-token auth and loopback default for HTTP,
+  `make audit-deps` (pip-audit), `docs/threat-model.md`, `SECURITY.md` process.
+- Phase 11: policy bypass corpus, approval/audit/index/server suites, a real
+  stdio end-to-end test, a search-accuracy regression test, `make coverage`
+  (85% gate on `policy/` and `server.py`).
+- Phase 12: `docs/agents.md` (Claude Code, Claude Desktop, LangGraph, HTTP),
+  20 agent requests and `evals/agent_flow_report.py` to score a real run.
+- Phase 13: README quickstart, architecture, configuration, policies,
+  limitations docs; example configs in `examples/configs/`; CONTRIBUTING.md.
+- Phase 14: version 0.1.0, Dockerfile (non-root, model baked in), release
+  workflow (tag check, build, clean-environment smoke test, GitHub release,
+  optional PyPI trusted publishing).
+- Dependencies: `jsonschema`, `starlette`, `uvicorn`, `anyio` declared directly
+  (already used through `mcp`); dev: `pytest-cov`, `pip-audit`,
+  `types-jsonschema`.
+
+## [0.0.1]
+
 ### Added
 - Phase 0: project skeleton, project-local `.venv`, hashed `requirements.lock`,
   MCP Inspector in `node_modules`, model cache in `.cache/models`.

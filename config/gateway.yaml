@@ -63,3 +63,61 @@ servers:
   #   url: http://127.0.0.1:8001/mcp
   #   headers:
   #     Authorization: Bearer ${WEATHER_HTTP_TOKEN}
+
+# --------------------------------------------------------------------------- #
+# Everything below is optional; the values shown are the defaults.
+# --------------------------------------------------------------------------- #
+
+# Semantic tool search (numbers from docs/search-eval.md).
+search:
+  model: BAAI/bge-base-en-v1.5     # loaded once from ./.cache/models
+  query_prefix: "Represent this sentence for searching relevant passages: "
+  min_score: 0.45                  # below this: "no good match" instead of junk
+  default_limit: 5
+  max_limit: 10
+  allow_download: false            # never reach the network at runtime; run `make models`
+
+# How often policies.yaml is checked for edits (0 disables hot reload). An
+# invalid edit is rejected and the previous policy stays in force.
+policy:
+  reload_seconds: 2
+
+# Human approval for `decision: require_approval` rules. Methods are tried in
+# order; the first one available for the call is used; none available = deny.
+#   elicitation: asks in the agent's own client UI (if the client supports it)
+#   terminal:    prompts on the gateway's terminal (not for GUI-launched clients)
+#   web:         a page on localhost; its URL with a one-time token is logged
+approval:
+  methods: [elicitation, terminal]
+  timeout_seconds: 120             # no answer in time = deny
+  web:
+    host: 127.0.0.1                # loopback only
+    port: 8765
+
+# Structured JSON audit log: one entry per call, secrets redacted.
+audit:
+  path: ../logs/audit.jsonl        # relative to this file
+  max_bytes: 10485760              # rotate at 10 MiB
+  backup_count: 5
+  max_value_chars: 256             # longer argument values are cut (sha256 kept)
+
+limits:
+  max_argument_bytes: 262144       # larger arguments are denied
+  max_result_bytes: 1048576        # larger results are truncated
+  max_description_chars: 2000      # downstream tool descriptions are cut to this
+  max_query_chars: 1000
+
+security:
+  # Remember each tool's definition at first sight; if a server changes it
+  # later (a "rug pull"), block the tool until the gateway restarts.
+  pin_tool_definitions: true
+
+# How the agent reaches the gateway. stdio is what Claude Desktop / Claude Code
+# use. For Streamable HTTP, set transport: streamable_http and a token:
+#   serve:
+#     transport: streamable_http
+#     host: 127.0.0.1
+#     port: 8080
+#     auth_token: ${MCP_GATEWAY_TOKEN}   # 16+ characters, sent as "Bearer <token>"
+serve:
+  transport: stdio
