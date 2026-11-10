@@ -76,6 +76,7 @@ from mcp_gateway.policy.engine import PolicyDecision
 from mcp_gateway.policy.store import PolicyStore
 from mcp_gateway.sanitize import (
     SAFE_TOOL_NAME,
+    clean_schema,
     clean_text,
     definition_fingerprint,
     find_injection,
@@ -342,6 +343,7 @@ class Gateway:
             update={
                 "description": clean_text(t.description or "", limit),
                 "title": clean_text(t.title, 200) if t.title else None,
+                "input_schema": clean_schema(t.input_schema, limit),
             }
         )
         return DownstreamTool(tool.server, clean)

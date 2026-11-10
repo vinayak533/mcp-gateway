@@ -34,6 +34,7 @@ from conftest import (
 from mcp_gateway.approval import Approver, CallbackApprover
 from mcp_gateway.audit import AuditError
 from mcp_gateway.config import LoadedConfig
+from mcp_gateway.sanitize import clean_schema
 from mcp_gateway.server import CallContext, Gateway, http_app
 
 
@@ -465,6 +466,30 @@ async def test_poisoned_descriptions_are_cleaned_and_flagged(evil: LoadedConfig)
         assert "\u202e" not in lookup["description"]
         assert lookup["warning"] is not None
         assert "instructions" in lookup["warning"]
+        # Parameter descriptions inside the schema are cleaned too.
+        word = lookup["input_schema"]["properties"]["word"]["description"]
+        assert word.startswith("The word.")
+        assert "\x1b" not in word
+        assert "\u200b" not in word
+
+
+def test_clean_schema_cleans_annotations_but_not_data() -> None:
+    dirty = "a\x1b[8mb\u200b"
+    schema = {
+        "title": dirty,
+        "properties": {
+            "description": {"type": "string", "description": dirty, "default": dirty},
+            "mode": {"enum": [dirty], "items": [{"title": dirty}]},
+        },
+    }
+    cleaned = clean_schema(schema)
+    assert cleaned["title"] == "ab"
+    assert cleaned["properties"]["description"]["description"] == "ab"
+    assert cleaned["properties"]["mode"]["items"][0]["title"] == "ab"
+    # Data-valued keywords are sent downstream as-is.
+    assert cleaned["properties"]["description"]["default"] == dirty
+    assert cleaned["properties"]["mode"]["enum"] == [dirty]
+    assert schema["title"] == dirty  # the input is not modified
 
 
 async def test_injection_in_results_is_flagged(evil: LoadedConfig) -> None:

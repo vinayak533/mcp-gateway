@@ -60,6 +60,36 @@ def find_injection(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+# Keywords whose values are data, not schema: a "description" key inside a default
+# value is part of what gets sent downstream and must not be rewritten.
+_SCHEMA_DATA_KEYS = frozenset({"default", "const", "enum", "examples"})
+MAX_SCHEMA_DEPTH = 12
+
+
+def clean_schema(node: Any, max_chars: int | None = None, depth: int = 0) -> Any:
+    """A copy of a JSON schema with every ``description`` / ``title`` string cleaned.
+
+    Parameter descriptions reach the model just like the tool's own description,
+    so they get the same treatment (:func:`clean_text`). Data-valued keywords
+    (``default``, ``enum``, ...) are left untouched.
+    """
+    if depth > MAX_SCHEMA_DEPTH:
+        return node
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in ("description", "title") and isinstance(value, str):
+                out[key] = clean_text(value, max_chars)
+            elif key in _SCHEMA_DATA_KEYS:
+                out[key] = value
+            else:
+                out[key] = clean_schema(value, max_chars, depth + 1)
+        return out
+    if isinstance(node, list):
+        return [clean_schema(item, max_chars, depth + 1) for item in node]
+    return node
+
+
 def _schema_descriptions(node: Any, depth: int = 0) -> list[str]:
     if depth > 12:  # noqa: PLR2004
         return []

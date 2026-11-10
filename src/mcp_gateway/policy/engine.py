@@ -89,8 +89,9 @@ class PolicyEngine:
     ) -> PolicyDecision:
         """Decide one call. Never raises: an internal error is a deny.
 
-        ``count=False`` checks the rate limit without using it up (the second
-        round of an approved call was already counted on the first).
+        ``count=False`` skips the rate limit: the call was already counted on
+        an earlier round (the retry of an approved call), so it is neither
+        checked nor counted again.
         """
         try:
             return self._evaluate(tool, arguments, session, count)
