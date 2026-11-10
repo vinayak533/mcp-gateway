@@ -25,6 +25,8 @@ $env:UV_CACHE_DIR         = Join-Path $PSScriptRoot '.cache\uv'
 $env:npm_config_cache     = Join-Path $PSScriptRoot '.cache\npm'
 $env:FASTEMBED_CACHE_PATH = Join-Path $PSScriptRoot '.cache\models'
 $env:PRE_COMMIT_HOME      = Join-Path $PSScriptRoot '.cache\pre-commit'
+# Never let uv fetch its own Python into a global folder: use an installed one.
+$env:UV_PYTHON_DOWNLOADS  = 'never'
 
 function Invoke-Step([string]$Exe, [string[]]$ArgList) {
     Write-Host "> $Exe $($ArgList -join ' ')" -ForegroundColor DarkGray
@@ -32,24 +34,41 @@ function Invoke-Step([string]$Exe, [string[]]$ArgList) {
     if ($LASTEXITCODE -ne 0) { throw "'$Exe' failed with exit code $LASTEXITCODE" }
 }
 
+# uv creates and manages .venv. Use the one on PATH; with none, put a private copy
+# under .cache\bootstrap (pip --target), never a global install. The copy inside
+# .venv is not used for syncing: it cannot replace itself while it is running.
+function Get-Uv {
+    $onPath = Get-Command uv -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    $boot = Join-Path $PSScriptRoot '.cache\bootstrap'
+    $found = Get-ChildItem -Path $boot -Filter 'uv.exe' -Recurse -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $found) {
+        # Out-Host: keep pip's output out of this function's return value.
+        # --target touches nothing but $boot, so conflicts with global packages do not apply.
+        & python -m pip install --quiet --no-warn-conflicts --target $boot 'uv>=0.13.7,<0.14' | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "could not install uv into $boot" }
+        $found = Get-ChildItem -Path $boot -Filter 'uv.exe' -Recurse | Select-Object -First 1
+    }
+    return $found.FullName
+}
+
 $tasks = [ordered]@{
     help      = { Write-Host "Targets: $($tasks.Keys -join ', ')" }
-    venv      = { if (-not (Test-Path $Py)) { Invoke-Step 'python' @('-m', 'venv', '.venv') } }
-    deps      = {
-        & $tasks.venv
-        Invoke-Step $Py @('-m', 'pip', 'install', '--require-hashes', '-r', 'requirements.lock')
-        Invoke-Step $Py @('-m', 'pip', 'install', '--no-deps', '-e', '.')
-    }
+    deps      = { Invoke-Step (Get-Uv) @('sync', '--locked', '--extra', 'dev') }
     node      = { Invoke-Step 'npm' @('ci') }
     hooks     = { Invoke-Step "$Bin\pre-commit.exe" @('install') }
     models    = {
         Invoke-Step $Py @('scripts\download_models.py', 'BAAI/bge-base-en-v1.5', 'BAAI/bge-small-en-v1.5')
     }
     setup     = { & $tasks.deps; & $tasks.node; & $tasks.hooks; & $tasks.models }
+    # The pinned uv inside .venv does the locking, so the lockfile format does not
+    # depend on whichever uv happens to be on PATH. requirements.lock is an export of
+    # uv.lock for tools that read the requirements format (pip-audit, Docker).
     lock      = {
-        Invoke-Step "$Bin\uv.exe" @('pip', 'compile', 'pyproject.toml', '--extra', 'dev',
-            '--universal', '--python-version', '3.11', '--generate-hashes',
-            '--no-emit-package', 'mcp-gateway', '-o', 'requirements.lock')
+        Invoke-Step "$Bin\uv.exe" @('lock')
+        Invoke-Step "$Bin\uv.exe" @('export', '--locked', '--extra', 'dev', '--no-emit-project',
+            '--format', 'requirements-txt', '-o', 'requirements.lock', '-q')
     }
     lint      = {
         Invoke-Step "$Bin\ruff.exe" @('check', '.')

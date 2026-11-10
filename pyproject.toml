@@ -22,7 +22,8 @@ classifiers = [
 ]
 keywords = ["mcp", "model-context-protocol", "security", "gateway", "firewall", "llm", "agents"]
 # Ranges here say what the code is compatible with. The exact, hashed versions
-# that actually get installed live in requirements.lock (see `make lock`).
+# that actually get installed live in uv.lock (see `make lock`); requirements.lock
+# is an export of it for pip-audit and Docker.
 dependencies = [
     "mcp>=2.3,<3",
     "fastembed>=0.9.1,<0.10",

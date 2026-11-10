@@ -27,7 +27,8 @@ jobs:
 
       - name: Build sdist and wheel
         run: |
-          make deps PYTHON=python
+          python -m pip install "uv>=0.13.7,<0.14"
+          UV_PYTHON=3.12 make deps
           .venv/bin/uv build --out-dir dist
 
       - name: Smoke-test the wheel in a clean environment

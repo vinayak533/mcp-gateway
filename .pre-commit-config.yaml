@@ -1,4 +1,4 @@
-# Hooks run the tools already pinned in .venv (via requirements.lock), so
+# Hooks run the tools already pinned in .venv (via uv.lock), so
 # pre-commit never downloads its own copies into ~/.cache.
 #
 # Git does not activate .venv for hooks, so `ruff` / `python -m mypy` here would

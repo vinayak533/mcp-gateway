@@ -1,0 +1,109 @@
+"""T18: what gets installed is exactly what was locked, hashed and audited.
+
+``uv.lock`` is the source of truth. ``requirements.lock`` is its export in the
+requirements format, which is what pip-audit scans and what the Docker image
+and the release smoke test install with ``--require-hashes``. These tests fail
+if the two drift apart, if a pin loses its hashes, or if the audit is unhooked.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT
+
+REQUIREMENTS = ROOT / "requirements.lock"
+PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)")
+EXPORT = [
+    "export",
+    "--locked",
+    "--offline",
+    "--extra",
+    "dev",
+    "--no-emit-project",
+    "--format",
+    "requirements-txt",
+]
+
+
+def normalise(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def requirement_blocks(text: str) -> dict[str, list[str]]:
+    """Each pinned requirement with the lines that belong to it (hashes, comments)."""
+    blocks: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    for line in text.splitlines():
+        match = PIN.match(line)
+        if match:
+            current = blocks.setdefault(normalise(match.group(1)), [])
+        elif current is not None and line.startswith(" "):
+            current.append(line.strip())
+        elif line.strip() and not line.startswith("#"):
+            raise AssertionError(f"unpinned line in requirements.lock: {line!r}")
+    return blocks
+
+
+def test_every_locked_requirement_is_pinned_and_hashed() -> None:
+    blocks = requirement_blocks(REQUIREMENTS.read_text(encoding="utf-8"))
+    assert len(blocks) > 50
+    unhashed = [
+        name for name, lines in blocks.items() if not any("--hash=sha256:" in x for x in lines)
+    ]
+    assert unhashed == []
+
+
+def test_every_declared_dependency_is_locked() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    declared = [*project["dependencies"], *project["optional-dependencies"]["dev"]]
+    names = {normalise(re.split(r"[<>=!~;\[ ]", spec, maxsplit=1)[0]) for spec in declared}
+    locked = requirement_blocks(REQUIREMENTS.read_text(encoding="utf-8"))
+    assert names - set(locked) == set()
+
+
+def test_requirements_lock_is_the_export_of_uv_lock() -> None:
+    """`uv export --locked` also fails if uv.lock no longer matches pyproject.toml."""
+    uv = Path(sys.executable).parent / ("uv.exe" if sys.platform == "win32" else "uv")
+    if not uv.is_file():
+        pytest.skip("uv is not installed in this environment (it is a dev dependency)")
+    env = {
+        **os.environ,
+        "UV_CACHE_DIR": str(ROOT / ".cache" / "uv"),
+        "UV_PYTHON_DOWNLOADS": "never",
+    }
+    proc = subprocess.run(  # noqa: S603 - our own pinned uv, fixed arguments
+        [str(uv), *EXPORT],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    def pins(text: str) -> list[str]:
+        return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+
+    assert pins(proc.stdout) == pins(REQUIREMENTS.read_text(encoding="utf-8")), (
+        "requirements.lock is out of date: run `make lock`"
+    )
+
+
+def test_the_audit_runs_in_ci_against_the_hashed_lockfile() -> None:
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.split("audit-deps:", 1)[1].split("\n\n", 1)[0]
+    assert "pip-audit" in recipe
+    assert "--require-hashes" in recipe
+    assert "requirements.lock" in recipe
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "make audit-deps" in ci

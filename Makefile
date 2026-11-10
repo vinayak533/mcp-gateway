@@ -1,9 +1,13 @@
 # Task runner for Linux / macOS (and Windows with GNU make). On Windows without
 # make, use .\make.ps1 <target>, which mirrors these targets.
 .DEFAULT_GOAL := help
-.PHONY: help setup venv deps node hooks models lock lint format typecheck test coverage check audit-deps eval-search run check-config list-tools inspect inspect-example docker clean
+.PHONY: help setup deps node hooks models lock lint format typecheck test coverage check audit-deps eval-search run check-config list-tools inspect inspect-example docker clean
 
-PYTHON ?= python3
+# uv creates and manages .venv. Any uv on PATH will do. With none, get a private
+# copy without a global install:
+#   python3 -m pip install --target .cache/bootstrap uv
+# and run make with UV=.cache/bootstrap/bin/uv
+UV     ?= uv
 VENV   := .venv
 ifeq ($(OS),Windows_NT)
   BIN := $(VENV)/Scripts
@@ -22,14 +26,13 @@ export PRE_COMMIT_HOME      := $(CURDIR)/.cache/pre-commit
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
+# Never let uv fetch its own Python into a global folder: use an installed one.
+export UV_PYTHON_DOWNLOADS  := never
+
 setup: deps node hooks models ## Create .venv, install pinned deps, Inspector, git hooks, model
 
-venv:
-	@test -x $(PY) || $(PYTHON) -m venv $(VENV)
-
-deps: venv ## Install exact hashed versions from requirements.lock
-	$(PY) -m pip install --require-hashes -r requirements.lock
-	$(PY) -m pip install --no-deps -e .
+deps: ## Create .venv (if needed) and install the exact versions in uv.lock
+	$(UV) sync --locked --extra dev
 
 node: ## Install MCP Inspector into ./node_modules (exact lockfile)
 	npm ci
@@ -41,9 +44,13 @@ MODELS ?= BAAI/bge-base-en-v1.5 BAAI/bge-small-en-v1.5
 models: ## Download the embedding models into ./.cache/models (once)
 	$(PY) scripts/download_models.py $(MODELS)
 
-lock: ## Regenerate requirements.lock from pyproject.toml (universal + hashed)
-	$(BIN)/uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 \
-		--generate-hashes --no-emit-package mcp-gateway -o requirements.lock
+# The pinned uv inside .venv does the locking, so the lockfile format does not
+# depend on whichever uv happens to be on PATH. requirements.lock is an export of
+# uv.lock for tools that read the requirements format (pip-audit, Docker).
+lock: ## Re-resolve uv.lock from pyproject.toml and re-export requirements.lock
+	$(BIN)/uv lock
+	$(BIN)/uv export --locked --extra dev --no-emit-project --format requirements-txt \
+		-o requirements.lock -q
 
 lint: ## ruff lint + format check
 	$(BIN)/ruff check .
