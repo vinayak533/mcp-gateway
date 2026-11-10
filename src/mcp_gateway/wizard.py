@@ -33,6 +33,8 @@ from mcp_gateway.config import (
     load_config,
     load_runtime_settings,
 )
+from mcp_gateway.policy import templates
+from mcp_gateway.policy.templates import Template
 
 _VAR = re.compile(r"\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}")
 
@@ -169,17 +171,62 @@ class DiscoveredTool:
     read_only_hint: bool | None
 
 
+def resolve_templates(
+    specs: Sequence[str], servers: Sequence[ImportedServer]
+) -> tuple[dict[str, Template], list[str]]:
+    """Map ``--template NAME[=SERVER]`` options to imported servers.
+
+    Without ``=SERVER`` the template applies to every imported server that
+    runs its package (or is named after it). Returns (server -> template, errors).
+    """
+    chosen: dict[str, Template] = {}
+    errors: list[str] = []
+    names = {s.name for s in servers}
+    for spec in specs:
+        name, _, server = spec.partition("=")
+        template = templates.get(name)
+        if template is None:
+            errors.append(f"no template {name!r} (choose from {', '.join(templates.names())})")
+            continue
+        if server:
+            if server not in names:
+                shown = ", ".join(sorted(names)) or "none"
+                errors.append(f"--template {spec}: no imported server {server!r} ({shown})")
+                continue
+            targets = [server]
+        else:
+            targets = [s.name for s in servers if template.matches(s.entry)] or [
+                s.name for s in servers if s.name in (template.name, *template.aliases)
+            ]
+            if not targets:
+                errors.append(
+                    f"--template {spec}: no imported server runs {template.name}; name it "
+                    f"with --template {name}=<server>"
+                )
+        for target in targets:
+            if target in chosen and chosen[target] is not template:
+                errors.append(f"{target!r} has two templates ({chosen[target].name}, {name})")
+            chosen[target] = template
+    return chosen, errors
+
+
 def policy_yaml(
     servers: Sequence[ImportedServer],
     tools: Mapping[str, Sequence[DiscoveredTool]] | None = None,
     *,
     when: datetime | None = None,
+    chosen_templates: Mapping[str, Template] | None = None,
+    project: Path | None = None,
 ) -> str:
     """The starter policy: default deny, every server at require_approval.
 
     ``tools`` (from ``init --discover``) adds each server's tools as
     commented-out rules, ready to be switched on one by one.
+    ``chosen_templates`` (from ``init --template``) replaces a server's
+    require_approval wildcard with that template's rules.
     """
+    chosen_templates = chosen_templates or {}
+    project = project or Path.cwd()
     when = when or datetime.now(UTC)
     text = _comment(
         [
@@ -201,6 +248,11 @@ def policy_yaml(
     for server in servers:
         if server.entry.get("enabled") is False:
             text += f"  # {server.name} is disabled in gateway.yaml\n"
+        template = chosen_templates.get(server.name)
+        if template is not None:
+            text += f"  # {server.name}: the {template.name} template (`init --template`)\n"
+            text += template.render_rules(server.name, project) + "\n"
+            continue
         text += _yaml_block(
             [
                 {
@@ -293,6 +345,10 @@ class InitOptions:
     discover: bool = False
     force: bool = False
     cwd: Path | None = None
+    templates: list[str] = field(default_factory=list)
+    """``--template NAME[=SERVER]`` options."""
+    project: Path | None = None
+    """The folder path-scoped templates allow (default: ``cwd``, else the current folder)."""
 
 
 def _backup_existing(path: Path) -> Path:
@@ -331,6 +387,17 @@ def init(console: Console, options: InitOptions, env: Mapping[str, str] | None =
     imported, skipped = clients.import_servers(discovery, cwd=options.cwd, env=env, include=chosen)
     _report_import(console, imported, skipped)
 
+    project = (options.project or options.cwd or Path.cwd()).resolve()
+    chosen_templates, template_errors = resolve_templates(options.templates, imported)
+    if template_errors:
+        for error in template_errors:
+            console.say(f"  ! {error}")
+        console.say("Nothing written.")
+        return 2
+    for server_name, template in sorted(chosen_templates.items()):
+        scope = f", project {project}" if template.name == "filesystem" else ""
+        console.say(f"  {server_name}: {template.name} template{scope}")
+
     existing = [p for p in (gateway_path, policy_path) if p.exists()]
     if existing and not options.force:
         names = " and ".join(str(p) for p in existing)
@@ -353,7 +420,7 @@ def init(console: Console, options: InitOptions, env: Mapping[str, str] | None =
         for server in imported:
             console.say(f"  {server.name}: {len(tools.get(server.name, []))} tools")
 
-    policy_text = policy_yaml(imported, tools)
+    policy_text = policy_yaml(imported, tools, chosen_templates=chosen_templates, project=project)
     if options.single_file:
         gateway_text, separate = gateway_yaml(imported, policy=policy_text), None
     else:
@@ -400,8 +467,12 @@ def init(console: Console, options: InitOptions, env: Mapping[str, str] | None =
         console.say("  - `veto-mcp undo` puts the client configs back")
     else:
         console.say("  - `veto-mcp install --client <name>` adds the gateway to a client")
+    untemplated = "every tool" if not chosen_templates else "every server without a template"
     console.say(
-        f"  - review {policy_path if separate else gateway_path}: every tool needs approval"
+        f"  - review {policy_path if separate else gateway_path}: {untemplated} needs approval"
+    )
+    console.say(
+        "  - `veto-mcp policy explain <server>.<tool> key=value` shows how a call is decided"
     )
     console.say("  - `veto-mcp doctor` checks everything, including each server's startup")
     return 0

@@ -342,6 +342,57 @@ def test_starter_policy_lists_discovered_tools_commented_out() -> None:
     assert "# - {tool: files.delete, decision: allow}\n" in text
 
 
+TEMPLATED = {
+    "mcpServers": {
+        "disk": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]},
+        "notes db": {"command": "uvx", "args": ["mcp-server-sqlite", "--db-path", "n.db"]},
+        "web": {"command": "uvx", "args": ["mcp-server-fetch"]},
+        "Weather": {"command": "python", "args": ["weather.py"]},
+    }
+}
+
+
+def test_init_template_replaces_require_approval_for_matching_servers(
+    env: dict[str, str], project: Path
+) -> None:
+    from mcp_gateway.policy import PolicyEngine  # noqa: PLC0415
+
+    place("claude-desktop", env, project, json.dumps(TEMPLATED))
+    code, out = run_init(
+        env, project, rewrite=False, templates=["filesystem", "sqlite=notes_db", "web"]
+    )
+    assert code == 0, out
+    assert "disk: filesystem template, project" in out
+    loaded = load_config(
+        load_runtime_settings(config=paths.config_dir(env) / "gateway.yaml"), env=env
+    )
+    engine = PolicyEngine(loaded.policies)
+    assert engine.evaluate("disk.read_text_file", {"path": "src/a.py"}).allowed
+    assert engine.evaluate("disk.read_text_file", {"path": "../x"}).denied
+    assert engine.evaluate("notes_db.read_query", {"query": "SELECT 1"}).allowed
+    assert engine.evaluate("notes_db.write_query", {"query": "DELETE FROM t"}).denied
+    assert engine.evaluate("web.fetch", {"url": "https://example.com/"}).allowed
+    assert engine.evaluate("weather.anything", {}).decision == "require_approval"
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("nope", "no template 'nope'"),
+        ("github", "no imported server runs github"),
+        ("sqlite=ghost", "no imported server 'ghost'"),
+    ],
+)
+def test_init_template_errors_write_nothing(
+    env: dict[str, str], project: Path, spec: str, message: str
+) -> None:
+    place("claude-desktop", env, project, json.dumps(TEMPLATED))
+    code, out = run_init(env, project, rewrite=False, templates=[spec])
+    assert code == 2, out
+    assert message in out
+    assert not (paths.config_dir(env) / "gateway.yaml").exists()
+
+
 # --------------------------------------------------------------------------- #
 # install
 # --------------------------------------------------------------------------- #

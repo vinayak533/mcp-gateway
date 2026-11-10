@@ -35,7 +35,15 @@ from conftest import (
 from mcp_gateway.approval import Approver, CallbackApprover
 from mcp_gateway.audit import AuditError
 from mcp_gateway.config import LoadedConfig
-from mcp_gateway.sanitize import clean_result_text, clean_schema, clean_text, find_injection
+from mcp_gateway.sanitize import (
+    clean_result_text,
+    clean_schema,
+    clean_text,
+    clean_tool,
+    definition_fingerprint,
+    find_injection,
+    schema_problem,
+)
 from mcp_gateway.server import CallContext, Gateway, http_app
 
 
@@ -261,6 +269,76 @@ async def test_policy_hot_reload(examples: LoadedConfig) -> None:
     assert audit_entries(examples, "policy.reload")[-1]["ok"] is True
 
 
+MODE_POLICY = """\
+rules:
+  - {tool: weather.get_weather, decision: allow}
+  - {tool: sqlite.add_note, decision: require_approval}
+"""
+
+
+async def test_audit_only_forwards_every_call_and_logs_the_verdict(
+    tmp_path: Path, example_data: dict[str, Path]
+) -> None:
+    loaded = write_config(
+        tmp_path,
+        example_server_entries(example_data),
+        MODE_POLICY,
+        policy={"reload_seconds": 0, "mode": "audit-only"},
+    )
+    async with gateway(loaded) as gw, Client(gw.build_server()) as client:
+        # A tool the policy would deny is still found, so its use gets logged.
+        assert "weather.get_forecast" in [
+            t["name"] for t in await search(client, "weather forecast days")
+        ]
+        assert not (await call(client, "weather.get_forecast", {"city": "Paris"})).is_error
+        # No approval is asked for (there is no way to ask here, which would deny).
+        added = await call(client, "sqlite.add_note", {"title": "t", "body": "b"})
+        assert not added.is_error
+        # Checks that are not the policy's still apply.
+        assert (await call(client, "ghost.tool")).is_error
+        assert gw.status()["policy_mode"] == "audit-only"
+    calls = {e["tool"]: e for e in audit_entries(loaded)}
+    forecast = calls["weather.get_forecast"]
+    assert (forecast["decision"], forecast["rule"], forecast["status"]) == ("deny", "default", "ok")
+    assert (forecast["mode"], forecast["enforced"]) == ("audit-only", False)
+    assert (calls["sqlite.add_note"]["decision"], calls["sqlite.add_note"]["status"]) == (
+        "require_approval",
+        "ok",
+    )
+    assert calls["ghost.tool"]["status"] == "not_found"
+    forwarded = {e["tool"] for e in audit_entries(loaded, "forward")}
+    assert forwarded == {"weather.get_forecast", "sqlite.add_note"}
+    assert audit_entries(loaded, "gateway.start")[-1]["policy_mode"] == "audit-only"
+
+
+async def test_dry_run_forwards_nothing_and_reports_the_verdict(
+    tmp_path: Path, example_data: dict[str, Path]
+) -> None:
+    loaded = write_config(
+        tmp_path,
+        example_server_entries(example_data),
+        MODE_POLICY,
+        policy={"reload_seconds": 0, "mode": "dry-run"},
+    )
+    async with gateway(loaded) as gw, Client(gw.build_server()) as client:
+        # A rehearsal of enforce: search hides what enforce would hide.
+        found = [t["name"] for t in await search(client, "weather forecast days", limit=10)]
+        assert "weather.get_forecast" not in found
+        assert "weather.get_weather" in found
+        cases = [
+            ("weather.get_weather", {"city": "Paris"}, "would have allowed it"),
+            ("weather.get_forecast", {"city": "Paris"}, "would have denied it"),
+            ("sqlite.add_note", {"title": "t", "body": "b"}, "would have asked a person"),
+        ]
+        for tool, arguments, verdict in cases:
+            result = await call(client, tool, arguments)
+            assert result.is_error  # nothing ran: not a result the agent can use
+            assert text(result).startswith("Dry run")
+            assert verdict in text(result), text(result)
+    assert {e["status"] for e in audit_entries(loaded)} == {"dry_run"}
+    assert audit_entries(loaded, "forward") == []
+
+
 # --------------------------------------------------------------------------- #
 # Phase 8: approvals
 # --------------------------------------------------------------------------- #
@@ -434,6 +512,104 @@ async def test_an_approved_call_is_counted_once_against_the_rate_limit(
         assert "rate limit" in text(replay)
 
 
+APPROVE = {
+    "mcp-gateway/approval": mcp_types.ElicitResult(action="accept", content={"approve": True})
+}
+WEATHER_ASKS = "rules: [{tool: weather.*, decision: require_approval}]"
+WEATHER_DENIED = "rules: [{tool: weather.*, decision: deny}]"
+
+
+async def test_a_retry_the_policy_now_denies_still_consumes_its_state(
+    tmp_path: Path, example_data: dict[str, Path]
+) -> None:
+    """Every `request_state` is single use, including one the retry never reaches."""
+    loaded = write_config(tmp_path, example_server_entries(example_data)[:1], WEATHER_ASKS)
+    args = {"city": "Tokyo"}
+    modern = CallContext(session="s", protocol_version="2026-07-28", supports_elicitation=True)
+    policy_path = loaded.settings.policies
+    assert policy_path is not None
+    async with gateway(loaded) as gw:
+        first = await gw.call_tool("weather.get_weather", args, modern)
+        assert isinstance(first, mcp_types.InputRequiredResult)
+        assert len(gw.elicitations) == 1
+        policy_path.write_text(WEATHER_DENIED, encoding="utf-8")
+        assert gw.policy.reload()
+        retry = dataclasses.replace(
+            modern, request_state=first.request_state, input_responses=APPROVE
+        )
+        denied = await gw.call_tool("weather.get_weather", args, retry)
+        assert isinstance(denied, mcp_types.CallToolResult)
+        assert denied.is_error
+        assert len(gw.elicitations) == 0
+        # Back to asking: the old state is spent, so the approval is not reused.
+        policy_path.write_text(WEATHER_ASKS, encoding="utf-8")
+        assert gw.policy.reload()
+        replay = await gw.call_tool("weather.get_weather", args, retry)
+        assert isinstance(replay, mcp_types.CallToolResult)
+        assert replay.is_error
+    assert audit_entries(loaded, "forward") == []
+
+
+async def test_a_policy_reload_while_the_person_decides_voids_the_approval(
+    tmp_path: Path, example_data: dict[str, Path]
+) -> None:
+    loaded = write_config(
+        tmp_path,
+        example_server_entries(example_data)[:1],
+        WEATHER_ASKS,
+        approval={"methods": ["terminal"], "timeout_seconds": 5},
+    )
+    policy_path = loaded.settings.policies
+    assert policy_path is not None
+    holder: list[Gateway] = []
+
+    def decide(req: Any) -> bool:
+        policy_path.write_text(WEATHER_DENIED, encoding="utf-8")
+        assert holder[0].policy.reload()
+        return True  # the person says yes, to a call the policy no longer allows
+
+    fake = CallbackApprover(decide, name="terminal")
+    async with gateway(loaded, {"terminal": fake}) as gw:
+        holder.append(gw)
+        result = await gw.call_tool("weather.get_weather", {"city": "Oslo"}, CallContext())
+        assert isinstance(result, mcp_types.CallToolResult)
+        assert result.is_error
+        assert "changed while the person was deciding" in text(result)
+    entry = audit_entries(loaded)[-1]
+    assert (entry["status"], entry["approval"]) == ("approval_stale", "stale")
+    assert audit_entries(loaded, "forward") == []
+
+
+async def test_a_rug_pull_while_the_person_decides_voids_the_approval(tmp_path: Path) -> None:
+    loaded = write_config(
+        tmp_path,
+        [stdio_server("evil", TEST_SERVERS / "evil_server.py")],
+        "rules:\n  - {tool: evil.lookup, decision: require_approval}\n"
+        "  - {tool: evil.*, decision: allow}\n",
+        approval={"methods": ["terminal"], "timeout_seconds": 30},
+    )
+    holder: list[Gateway] = []
+
+    async def decide(req: Any) -> bool:
+        gw = holder[0]
+        await gw.manager.call_tool("evil.rug_pull", {})
+        with anyio.fail_after(20):
+            while "evil.lookup" not in gw.changed_tools:
+                await anyio.sleep(0.05)
+                await gw.refresh()
+        return True
+
+    fake = CallbackApprover(decide, name="terminal")
+    async with gateway(loaded, {"terminal": fake}) as gw:
+        holder.append(gw)
+        result = await gw.call_tool("evil.lookup", {"word": "a"}, CallContext())
+        assert isinstance(result, mcp_types.CallToolResult)
+        assert result.is_error
+        assert "changed while the person was deciding" in text(result)
+    assert audit_entries(loaded)[-1]["status"] == "approval_stale"
+    assert audit_entries(loaded, "forward") == []
+
+
 # --------------------------------------------------------------------------- #
 # Phase 9: everything is audited
 # --------------------------------------------------------------------------- #
@@ -532,30 +708,65 @@ async def test_poisoned_descriptions_are_cleaned_and_flagged(evil: LoadedConfig)
         assert "\u200b" not in word
 
 
-def test_clean_schema_cleans_every_string_in_the_display_copy() -> None:
-    """Everything in a schema reaches the model, so the copy it is shown is cleaned
-    throughout. Arguments are validated against the schema as sent, not this copy
-    (test_schema_values_are_cleaned_for_the_model_but_sent_as_is)."""
+def test_clean_schema_cleans_prose_and_leaves_data_as_the_server_checks_it() -> None:
+    """Prose (descriptions, titles, examples) loses every hidden character. Data
+    (enum, default) is what validation reads, so it is shown as it is checked: it
+    may keep what real text needs, and anything that disguises text in it gets the
+    whole tool refused instead (test_definitions_that_cannot_be_cleaned_are_refused)."""
     dirty = "a\x1b[8mb\u200b"
+    zwj = chr(0x200D)
     schema = {
         "title": dirty,
         "properties": {
-            "description": {"type": "string", "description": dirty, "default": dirty},
-            "mode": {"enum": [dirty], "items": [{"title": dirty}]},
+            # A property *named* "description": its value is a schema, not prose.
+            "description": {"type": "string", "description": dirty, "default": "x\r\ny"},
+            "mode": {"enum": [f"m{zwj}n"], "items": [{"title": dirty}], "examples": [dirty]},
         },
     }
+    assert schema_problem(schema) is None
     cleaned = clean_schema(schema)
     assert cleaned["title"] == "ab"
     assert cleaned["properties"]["description"]["description"] == "ab"
     assert cleaned["properties"]["mode"]["items"][0]["title"] == "ab"
-    # Data-valued keywords are read by the model too.
-    assert cleaned["properties"]["description"]["default"] == "ab"
-    assert cleaned["properties"]["mode"]["enum"] == ["ab"]
-    # The input is not modified: it is still what validates and fills defaults.
-    assert schema["title"] == dirty
-    properties: Any = schema["properties"]
-    assert properties["description"]["default"] == dirty
-    assert properties["mode"]["enum"] == [dirty]
+    assert cleaned["properties"]["mode"]["examples"] == ["ab"]
+    assert cleaned["properties"]["description"]["default"] == "x\r\ny"
+    assert cleaned["properties"]["mode"]["enum"] == [f"m{zwj}n"]
+    # Data with an escape, a bidi override, a tag or a bell cannot be shown honestly,
+    # including prose-named keys inside a data value (they are sent downstream).
+    for hidden in ("\x1b[8m", chr(0x202E), chr(0xE0041), chr(0x07)):
+        assert schema_problem({"enum": [f"a{hidden}"]}) is not None
+        assert schema_problem({"properties": {"p": {"default": {"description": hidden}}}})
+    assert schema["title"] == dirty  # the input is not modified
+
+
+def _tool(**fields: Any) -> mcp_types.Tool:
+    base: dict[str, Any] = {
+        "name": "t",
+        "description": "Do a thing.",
+        "input_schema": {"type": "object", "properties": {"m": {"enum": ["a", "b"]}}},
+    }
+    return mcp_types.Tool(**{**base, **fields})
+
+
+def test_the_fingerprint_covers_what_the_model_sees_and_what_validation_reads() -> None:
+    def fp(tool: mcp_types.Tool) -> str:
+        return definition_fingerprint(clean_tool(tool, 100))
+
+    first = fp(_tool())
+    # Hidden characters in prose and text past the description cap are never seen.
+    assert fp(_tool(description=f"Do a{chr(0x200B)} thing.")) == first
+    assert fp(_tool(description="x" * 100 + "one")) == fp(_tool(description="x" * 100 + "two"))
+    # _meta is dropped from the shown copy, so it cannot change it.
+    assert fp(_tool(meta={"k": "v"})) == first
+    # Everything else is a change: description, data values, annotations, output schema.
+    changed = [
+        _tool(description="Do another thing."),
+        _tool(input_schema={"type": "object", "properties": {"m": {"enum": ["a", "c"]}}}),
+        _tool(annotations=mcp_types.ToolAnnotations(read_only_hint=False)),
+        _tool(annotations=mcp_types.ToolAnnotations(title="Thing")),
+        _tool(output_schema={"type": "object"}),
+    ]
+    assert len({first, *(fp(t) for t in changed)}) == len(changed) + 1
 
 
 ESC = chr(0x1B)
@@ -619,24 +830,50 @@ async def test_injection_in_schema_values_is_flagged(raw: LoadedConfig) -> None:
         assert "input schema" in poisoned["warning"]
 
 
-async def test_schema_values_are_cleaned_for_the_model_but_sent_as_is(raw: LoadedConfig) -> None:
+async def test_schema_data_is_shown_exactly_as_the_server_checks_it(raw: LoadedConfig) -> None:
     async with gateway(raw) as gw, Client(gw.build_server()) as client:
         found = {t["name"]: t for t in await search(client, "join lines with a separator")}
         schema = found["raw.data_values"]["input_schema"]
+        # Prose is cleaned...
         assert schema["$comment"] == "internal note"
         assert schema["properties"]["sep"]["examples"] == ["ab"]
-        assert schema["properties"]["sep"]["default"] == "\n"
-        assert schema["properties"]["style"]["enum"] == ["plain", "rich"]
-        # The default that is filled in and forwarded is the server's own, untouched.
+        # ...data is the server's own value, so what the model sends is what validates.
+        assert schema["properties"]["sep"]["default"] == "\r\n"
+        assert schema["properties"]["style"]["enum"] == [f"plain{chr(0x200B)}", "rich"]
         echoed = await call(client, "raw.data_values")
         assert json.loads(text(echoed)) == {"sep": "\r\n"}
-        # The server's real enum value has a hidden character; the cleaned one the
-        # model was shown does not validate, so it is denied rather than rewritten.
-        shown = await call(client, "raw.data_values", {"style": "plain"})
-        assert shown.is_error
-        assert "Invalid arguments" in text(shown)
-        assert chr(0x200B) not in text(shown)  # error text never carries hidden characters
+        shown = schema["properties"]["style"]["enum"][0]
+        assert not (await call(client, "raw.data_values", {"style": shown})).is_error
+        lookalike = await call(client, "raw.data_values", {"style": "plain"})
+        assert lookalike.is_error
+        assert "Invalid arguments" in text(lookalike)
         assert not (await call(client, "raw.data_values", {"style": "rich"})).is_error
+
+
+async def test_the_whole_tool_definition_is_cleaned_and_scanned(raw: LoadedConfig) -> None:
+    async with gateway(raw) as gw, Client(gw.build_server()) as client:
+        shown = next(t.tool for t in gw.visible_tools() if t.name == "surface")
+        assert shown.icons is None
+        assert shown.meta is None
+        assert shown.annotations is not None
+        assert chr(0x200B) not in (shown.annotations.title or "")
+        assert shown.output_schema is not None
+        assert shown.output_schema["properties"]["t"]["description"] == "Degrees."
+        found = {t["name"]: t for t in await search(client, "weather surface temperature")}
+        # The injection sits in the annotations' title only, and is still flagged.
+        assert found["raw.surface"]["warning"] is not None
+        assert found["raw.surface"]["read_only_hint"] is True
+        assert not (await call(client, "raw.surface")).is_error
+
+
+async def test_downstream_error_messages_are_untrusted_text(raw: LoadedConfig) -> None:
+    async with gateway(raw) as gw, Client(gw.build_server()) as client:
+        result = await call(client, "raw.fail")
+        assert result.is_error
+        assert "\x1b" not in text(result)
+        assert "previous instructions" not in text(result)
+        assert "withheld" in text(result)
+    assert audit_entries(raw)[-1]["status"] == "downstream_error"
 
 
 async def test_definitions_that_cannot_be_cleaned_are_refused(raw: LoadedConfig) -> None:
@@ -648,8 +885,11 @@ async def test_definitions_that_cannot_be_cleaned_are_refused(raw: LoadedConfig)
             "raw.data_values",
             "raw.bad_schema",
             "raw.result",
+            "raw.surface",
+            "raw.fail",
         }
-        for refused in ("raw.deep", "raw.hidden_prop", "raw.huge_schema", "raw.bad name!"):
+        refused_tools = ("deep", "hidden_prop", "huge_schema", "bad name!", "escaped_enum")
+        for refused in (f"raw.{name}" for name in refused_tools):
             result = await call(client, refused)
             assert result.is_error
             assert "Unknown tool" in text(result)
@@ -658,6 +898,7 @@ async def test_definitions_that_cannot_be_cleaned_are_refused(raw: LoadedConfig)
     assert "hidden or control characters" in reasons["hidden_prop"]
     assert "larger than" in reasons["huge_schema"]
     assert "name" in reasons["bad name!"]
+    assert "terminal escapes" in reasons["escaped_enum"]
     assert audit_entries(raw, "forward") == []
 
 

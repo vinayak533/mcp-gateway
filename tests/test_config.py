@@ -395,7 +395,7 @@ def test_policy_file_valid(tmp_path: Path) -> None:
                 paths: [{argument: path, allowed_dirs: [data]}]
               - tool: sqlite.*
                 decision: require_approval
-                sql: {allowed_statements: [select, insert]}
+                sql: {allowed_statements: [select, insert], dialect: sqlite}
                 arguments:
                   max_rows: {minimum: 1, maximum: 100}
                   mode: {allowed_values: [fast, slow]}

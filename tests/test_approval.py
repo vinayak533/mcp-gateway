@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import threading
 import time
@@ -20,7 +21,7 @@ from mcp_gateway.approval import (
     TerminalApprover,
     elicitation_approved,
 )
-from mcp_gateway.approval_web import WebApprover
+from mcp_gateway.approval_web import WebApprover, _Waiting
 
 REQ = ApprovalRequest(
     tool="sqlite.add_note",
@@ -324,3 +325,33 @@ async def test_web_approver_timeout_and_unavailable() -> None:
         outcome = await web.request(REQ, 0.3)
         assert (outcome.approved, outcome.detail) == (False, "timeout")
         tg.cancel_scope.cancel()
+
+
+async def test_web_answer_after_the_deadline_is_refused() -> None:
+    """An answer racing the timeout loses: the waiter has not yet been woken to
+    deny, but the deadline has passed, so the click must not count."""
+    web = WebApprover(port=0)
+    late = _Waiting(REQ, anyio.current_time() - 0.01, anyio.Event())
+    web._waiting[REQ.id] = late
+    assert not web.decide(REQ.id, approve=True)
+    assert not late.done.is_set()
+    assert not late.approved
+    on_time = _Waiting(REQ, anyio.current_time() + 60, anyio.Event())
+    web._waiting[REQ.id] = on_time
+    assert web.decide(REQ.id, approve=True)
+    assert not web.decide(REQ.id, approve=False)  # one answer per request
+    assert on_time.approved
+
+
+def test_a_resume_for_a_changed_definition_is_stale() -> None:
+    approvals = ElicitationApprovals()
+    shown = dataclasses.replace(REQ, definition="v1")
+    state = approvals.start(shown, session="s", timeout_seconds=60).request_state
+    assert state is not None
+    kwargs = {"tool": REQ.tool, "arguments": REQ.arguments, "session": "s"}
+    outcome, req = approvals.resume(state, accept(True), definition="v2", **kwargs)  # type: ignore[arg-type]
+    assert (outcome.approved, outcome.detail) == (False, "stale")
+    assert req is shown
+    assert len(approvals) == 0  # consumed: a second try cannot succeed either
+    again, _ = approvals.resume(state, accept(True), definition="v1", **kwargs)  # type: ignore[arg-type]
+    assert (again.approved, again.detail) == (False, "expired")

@@ -300,6 +300,79 @@ Docs: [docs/setup.md](docs/setup.md).
 
 ---
 
+## Phase 2: Adoption-friendly policy workflow
+
+Status: **built, not committed, waiting for review** (2026-11-11, on top of the uncommitted Phase 1 work in `feat/zero-friction-setup`).
+Docs: [docs/policies.md](docs/policies.md) (Templates, Modes, Testing a policy).
+
+- [x] Modes `enforce`, `audit-only`, `dry-run` as `policy.mode` in `gateway.yaml` (env `MCP_GATEWAY__POLICY__MODE`), deliberately not in `policies.yaml` so a hot reload cannot switch enforcement off (`test_policies_yaml_cannot_switch_enforcement_off`). audit-only forwards every call, asks for no approval, and logs the policy's verdict with `mode` and `enforced: false`; dry-run forwards nothing and tells the agent the verdict (`status: dry_run`). Non-policy checks (unknown tool, schema, size, changed definitions, audit-before-forward) stay on: `test_audit_only_forwards_every_call_and_logs_the_verdict`, `test_dry_run_forwards_nothing_and_reports_the_verdict`. Startup warning, `gateway://status` `policy_mode`, and a `doctor` warning
+- [x] `policy test <file>`: sample calls with `expect`, optional `rule` / `check` / `repeat`; fresh rate limiter per case; exit 1 on any failure (`test_policy_test_cli`, `test_repeat_tests_a_rate_limit_and_cases_do_not_share_budgets`)
+- [x] `policy explain <tool> <args>`: matched rule (exact / wildcard / default / malformed), every check in order with pass, fail or not reached, the verdict and the reason. `PolicyEngine.explain` runs the same code path as `evaluate` (`test_explain_agrees_with_evaluate`, 7 cases)
+- [x] `policy suggest`: draft allowlist from the audit log, rotated files included. Safe tools get `allow` plus inferred `paths` / `sql` rules; shell, SQL writes, paths outside the project and delete/send-style names get `require_approval` with `# REVIEW`. Cut or redacted values are ignored, a sometimes-missing argument means `require_approval`, and the draft keeps a current explicit `deny` and never downgrades a `require_approval` rule (found by running it on this repo's own `logs/audit.jsonl`, where it first turned `sqlite.add_note` from require_approval into allow). The draft is validated as a policy before it is printed
+- [x] Templates `filesystem`, `github`, `postgres`, `sqlite`, `slack`, `fetch` (with aliases), via `init --template NAME[=SERVER]` and `policy templates [NAME] [--tests]`. Each template's sample calls run in CI (`test_every_template_loads_and_passes_its_own_samples`); init applies them and fails before writing on an unknown or unmatched template (`test_init_template_*`)
+- [x] Hot reload keeps the last valid policy on a bad edit: `test_hot_reload_swaps_rules_and_keeps_last_good_on_error` and `test_policy_hot_reload` unchanged and passing
+- [x] Found while writing the filesystem template: the path rule treated `~/.ssh/id_rsa` as a project-relative folder named `~`, while server-filesystem expands it to the home folder. A leading `~` is now denied (`test_tilde_paths_are_denied`)
+
+**Phase exit**
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `.venv\Scripts\pytest.exe -q --cov` | `488 passed, 3 skipped in 173.72s` (the 3 skips are the symlink tests, as in Phase 1) |
+| Coverage gate | `coverage report --include=*/mcp_gateway/policy/*,*/mcp_gateway/server.py --fail-under=85` | **94%** (`server.py` 91%, `suggest.py` 95%, `testing.py` 91%, `templates.py` 100%, `engine.py` 99%); passed |
+| Types | `mypy src tests` (strict, from pyproject) | `Success: no issues found in 51 source files` |
+| Lint / format | `ruff check .` / `ruff format --check .` | `All checks passed!` / `77 files already formatted` |
+
+**Decisions to review**
+
+- `MCP_GATEWAY__POLICY__MODE` can switch enforcement off from the environment (gateway.yaml settings are env-overridable; policies.yaml is not). Whoever sets the gateway's environment can already point it at another policy, so this adds no new power, but it is one variable away from "not enforced". `doctor` and the startup log warn about it
+- audit-only skips approvals too (a call is forwarded without asking), because "forward everything" is the point of the mode
+
+**NOT VERIFIED HERE**
+
+- Template tool names come from the upstream servers' published tool lists; the servers were not started here to confirm them (that needs downloading them). `veto-mcp init --discover` lists a server's real tools, which shows any mismatch
+- The `fetch` URL pattern sees the URL, not where its name resolves (DNS rebinding, public names pointing at private addresses). Documented in the template and docs.
+
+---
+
+## Phase 3: Security completion
+
+Status: **built, not committed, waiting for review** (2026-11-11, on top of the uncommitted Phase 1 and 2 work in `feat/zero-friction-setup`).
+Docs: [docs/threat-model.md](docs/threat-model.md) (T1 to T3, T6 to T10, T14 and the documented limits), [docs/policies.md](docs/policies.md) (`servers:`, `mode`, `allow_functions`, Results), [docs/configuration.md](docs/configuration.md) (`results`, audit chain), [docs/limitations.md](docs/limitations.md).
+
+- [x] Full-surface sanitization: title, description, annotations' title, input and output schemas cleaned; icons and `_meta` dropped; data values shown exactly as the server checks them, and a tool whose data holds escape, bidi or tag characters is refused; fingerprint over the sanitized copy; downstream error messages cleaned and withheld if injection-like (`test_the_whole_tool_definition_is_cleaned_and_scanned`, `test_schema_data_is_shown_exactly_as_the_server_checks_it`, `test_downstream_error_messages_are_untrusted_text`)
+- [x] `search_tools` hides tools no call could pass (`PolicyEngine.static_denial`); `dry-run` hides what `enforce` hides; `audit-only` shows everything on purpose (documented in policies.md and limitations.md)
+- [x] SQL: dialect pinned per server; no or conflicting dialects fail to load (**breaking**, in the CHANGELOG); `mode: allowlist` with `policy/sql_catalog.py` and `allow_functions`, denylist kept as a backstop; shipped policies and the sqlite/postgres templates use allowlist mode (`test_hardening.py`)
+- [x] Approvals: new `approval_stale` status; every `request_state` consumed; approvals bound to the tool definition; `_still_approvable` re-checks the tool and policy after a blocking approval; the web page refuses late answers (`test_a_retry_the_policy_now_denies_still_consumes_its_state`, `test_a_policy_reload_while_the_person_decides_voids_the_approval`, `test_a_rug_pull_while_the_person_decides_voids_the_approval`, `test_web_answer_after_the_deadline_is_refused`, `test_a_resume_for_a_changed_definition_is_stale`)
+- [x] Hash-chained audit log: `prev` on every entry, chained across rotation, resumed from the file's tail on start, cross-process lock (`msvcrt` / `fcntl` on `audit.jsonl.lock`), a cut-short last line ended and chained; `veto-mcp audit verify` (exit 0/1, `--json`) and a `doctor` check. Four writer processes sharing one log verify clean (`test_several_processes_share_one_chain`); edits, deletions, insertions and reordering are found; a cut-off tail is not, and the docs say so (`test_a_cut_off_tail_is_not_detectable`)
+- [x] Windows paths: containment by file identity on the target's existing ancestors, by name only for a missing allowed folder; segments ending in a dot or space denied; TOCTOU limit spelled out. A junction made with `_winapi.CreateJunction` (no admin) is caught (`test_a_junction_out_of_the_allowed_folder_is_denied`), case variants pass (`test_case_variants_name_the_same_folder`)
+- [x] Result side: `results:` in gateway.yaml and per-rule `result:` wired in `mcp_gateway/results.py` (moved out of `server.py`): clean, redact (secrets: the audit token patterns plus configured secrets; PII: email, Luhn-checked cards, US SSN, phone), per-tool size limit, then `flag` / `strip` (rescan, block if anything remains) / `block` (error says the tool ran; status `result_blocked`) (`test_results.py`, 32 tests)
+- [x] Docs: threat model rows and limits, limitations, policies, configuration, the `sanitize.py` module docstring, CHANGELOG, config/gateway.yaml
+- [x] Two lint findings from earlier uncommitted work fixed on the way (a long line in `models.py`, too many returns in `sanitize._schema_problem`), plus two mypy findings (`sql._not_in_allowlist` typed for `exp.Expr`, a redefined `outcome` in `server._approve`)
+
+**Phase exit**
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `uv run pytest -q --cov` | `643 passed, 4 skipped in 158.51s` (skips: three symlink tests, as before, and the 8.3 short-name test) |
+| Coverage gate | `coverage report --include=*/mcp_gateway/policy/*,*/mcp_gateway/server.py,*/mcp_gateway/results.py,*/mcp_gateway/audit.py --fail-under=85` | **94%** (`results.py` 90%, `server.py` 91%, `paths.py` 99%); passed |
+| Types | `uv run mypy` (strict, from pyproject) | `Success: no issues found in 62 source files` |
+| Lint / format | `ruff check .` / `ruff format --check .` | `All checks passed!` / `81 files already formatted` |
+
+**Decisions to review**
+
+- `sql_dialect` with no default is a breaking change for any policy that relied on the old silent `sqlite`. The error message names the fix (`servers: {db: {sql_dialect: ...}}`)
+- Path segments ending in a dot or a space are denied on every platform, not only Windows, so one policy file behaves the same everywhere
+- A line cut short by a crash is chained as it is and reported by `verify` as a warning, not a failure: its link survives because `prev` is the first key. A line cut inside its first ~76 bytes has no readable link and fails verification
+- PII redaction is off by default (`results.redact: []`): pattern matching has false positives (phone-like numbers) that could corrupt results people rely on
+
+**NOT VERIFIED HERE**
+
+- The 8.3 short-name test: short names are disabled on this machine's `A:` volume, so it was skipped
+- Case-sensitive NTFS folders: setting one needs `fsutil file setCaseSensitiveInfo` (WSL feature); the identity logic is covered by the case-variant and junction tests only
+- `fcntl` locking: Linux/macOS CI only; the multi-process test ran on Windows (`msvcrt`)
+
+---
+
 ## Definition of done
 
 - [ ] A fresh machine reaches a working, enforced gateway in under 2 minutes using only documented commands

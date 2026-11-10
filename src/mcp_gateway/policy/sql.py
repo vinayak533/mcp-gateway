@@ -1,10 +1,23 @@
 """SQL rule: parse with sqlglot and allow only the configured statement types.
 
-The check is an allowlist on the *root* statement plus a denylist walk over
-the *whole tree*, because the root alone is not enough: sqlglot parses
+The dialect is pinned per server (``servers: {db: {sql_dialect: postgres}}`` in
+policies.yaml), so every SQL rule for one database parses the way that
+database does; see :class:`~mcp_gateway.policy.models.PolicyConfig`.
+
+Two modes. Both check the *root* statement against ``allowed_statements`` and
+then walk the *whole tree*, because the root alone is not enough: sqlglot parses
 ``WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x`` as a ``Select``.
 
-Rejected, whatever ``allowed_statements`` says:
+``denylist`` (the default)
+    Anything not known to be dangerous passes.
+``allowlist``
+    SELECT only, and every node of the tree must be a construct known to be
+    safe: query structure, operators, literals and side-effect-free functions
+    (:mod:`~mcp_gateway.policy.sql_catalog`), plus ``allow_functions``. Anything
+    else, including whatever a future sqlglot learns to parse, is denied. The
+    denylist still runs first as a backstop.
+
+Rejected in both modes, whatever ``allowed_statements`` says:
 
 * anything that does not tokenize or parse, and anything sqlglot only
   understands as an opaque ``Command`` (``VACUUM``, ``REPLACE INTO``, ``EXPLAIN``);
@@ -31,6 +44,13 @@ from sqlglot.dialects import Dialect
 from sqlglot.errors import SqlglotError
 
 from mcp_gateway.policy.models import SqlRule, SqlStatement
+from mcp_gateway.policy.sql_catalog import (
+    DANGEROUS_FUNCTIONS,
+    SAFE_ANONYMOUS_FUNCTIONS,
+    SAFE_CLASSES,
+)
+
+__all__ = ["DANGEROUS_FUNCTIONS", "check_sql"]
 
 # sqlglot logs "falling back to parsing as a Command" warnings; the rule reports those itself.
 logging.getLogger("sqlglot").setLevel(logging.ERROR)
@@ -41,6 +61,8 @@ _ROOT_TYPES: dict[SqlStatement, tuple[type[exp.Expression], ...]] = {
     "update": (exp.Update,),
     "delete": (exp.Delete,),
 }
+# A bare VALUES list is a SELECT to the denylist, but not a construct the allowlist knows.
+_ALLOWLIST_ROOTS: tuple[type[exp.Expression], ...] = (exp.Select, exp.SetOperation, exp.Subquery)
 
 # Statement nodes that may appear *inside* a tree; each needs its kind to be allowed.
 _NESTED_STATEMENTS: dict[type[exp.Expression], SqlStatement] = {
@@ -79,39 +101,10 @@ _ALWAYS_DENIED: tuple[type[exp.Expression], ...] = (
     exp.Execute,
 )
 
-# Functions with side effects outside the query (files, extensions, network, sleeping).
-DANGEROUS_FUNCTIONS = frozenset(
-    {
-        # SQLite
-        "load_extension",
-        "readfile",
-        "writefile",
-        "edit",
-        "fts3_tokenizer",
-        # PostgreSQL
-        "pg_read_file",
-        "pg_read_binary_file",
-        "pg_ls_dir",
-        "pg_stat_file",
-        "pg_sleep",
-        "pg_terminate_backend",
-        "pg_cancel_backend",
-        "lo_import",
-        "lo_export",
-        "dblink",
-        "dblink_exec",
-        "set_config",
-        # MySQL
-        "load_file",
-        "sleep",
-        "benchmark",
-        "sys_exec",
-        "sys_eval",
-        # SQL Server
-        "xp_cmdshell",
-        "openrowset",
-        "opendatasource",
-    }
+# The allowlist as classes. Exact types only (see sql_catalog): a name this sqlglot
+# does not have is skipped here and reported by the test suite.
+_SAFE_TYPES: frozenset[type[exp.Expression]] = frozenset(
+    cls for name in SAFE_CLASSES if isinstance(cls := getattr(exp, name, None), type)
 )
 
 
@@ -139,6 +132,23 @@ def _function_names(node: exp.Func, dialect: str) -> set[str]:
     if head:
         names.add(head)
     return names
+
+
+def _not_in_allowlist(node: exp.Expr, rule: SqlRule) -> str | None:
+    """Why the allowlist refuses ``node``, or ``None`` if it is a known-safe construct."""
+    extra = {f.lower() for f in rule.allow_functions}
+    if isinstance(node, exp.Anonymous):
+        name = str(node.name).lower()
+        if name in SAFE_ANONYMOUS_FUNCTIONS or name in extra:
+            return None
+        return f"function {name}() is not in the SQL allowlist"
+    if type(node) in _SAFE_TYPES:
+        return None
+    if isinstance(node, exp.Func):
+        if _function_names(node, rule.dialect) & extra:
+            return None
+        return f"function {node.sql_name().lower()}() is not in the SQL allowlist"
+    return f"{type(node).__name__} is not in the SQL allowlist"
 
 
 def check_sql(rule: SqlRule, value: object) -> str | None:
@@ -170,7 +180,12 @@ def check_sql(rule: SqlRule, value: object) -> str | None:
 
     root = statements[0]
     allowed = set(rule.allowed_statements)
-    if not any(isinstance(root, _ROOT_TYPES[kind]) for kind in allowed):
+    roots = (
+        _ALLOWLIST_ROOTS
+        if rule.mode == "allowlist"
+        else tuple(t for kind in allowed for t in _ROOT_TYPES[kind])
+    )
+    if not isinstance(root, roots):
         return (
             f"{type(root).__name__.upper()} statements are not allowed "
             f"(allowed: {', '.join(sorted(allowed))})"
@@ -178,6 +193,7 @@ def check_sql(rule: SqlRule, value: object) -> str | None:
 
     denied_functions = DANGEROUS_FUNCTIONS | {f.lower() for f in rule.deny_functions}
     for node in root.walk():
+        # The denylist, in both modes.
         if isinstance(node, _ALWAYS_DENIED):
             return f"{type(node).__name__.upper()} is not allowed in SQL"
         kind = next((k for t, k in _NESTED_STATEMENTS.items() if isinstance(node, t)), None)
@@ -187,4 +203,9 @@ def check_sql(rule: SqlRule, value: object) -> str | None:
             hit = sorted(_function_names(node, rule.dialect) & denied_functions)
             if hit:
                 return f"function {hit[0]}() is not allowed"
+        # Then, in allowlist mode, only what is known to be safe.
+        if rule.mode == "allowlist":
+            problem = _not_in_allowlist(node, rule)
+            if problem:
+                return problem
     return None

@@ -64,6 +64,7 @@ def test_a_healthy_server_and_the_missing_client_entry(tmp_path: Path, env: dict
     assert "2 tools" in checks["server:weather"].summary
     assert checks["ports"].status == "skip"
     assert checks["permissions"].status == "ok"
+    assert checks["audit"].status == "skip"  # no log yet
     assert checks["bypass:none"].status == "warn"  # no client starts the gateway yet
 
 
@@ -79,6 +80,18 @@ def test_a_broken_server_fails_with_its_error(tmp_path: Path, env: dict[str, str
     assert check.status == "fail"
     assert check.fix is not None
     assert not doctor.as_json(checks)["ok"]
+
+
+@pytest.mark.parametrize("mode", ["audit-only", "dry-run"])
+def test_a_policy_that_is_not_enforced_is_a_warning(
+    tmp_path: Path, env: dict[str, str], mode: str
+) -> None:
+    path = write_gateway(tmp_path / "cfg", [WEATHER], policy={"mode": mode})
+    (tmp_path / "cfg" / "policies.yaml").write_text("rules: []\n", encoding="utf-8")
+    check = doctor.check_config(load_runtime_settings(config=path), env)[0]
+    assert check.status == "warn"
+    assert "NOT enforced" in check.summary
+    assert f"policy mode: {mode}" in check.details
 
 
 def test_an_invalid_config_fails_and_stops_there(tmp_path: Path, env: dict[str, str]) -> None:
@@ -188,3 +201,21 @@ def test_doctor_json_on_the_command_line(tmp_path: Path) -> None:
     report = json.loads(proc.stdout)
     assert report["ok"] is True
     assert {"python", "config", "ports", "permissions"} <= {c["id"] for c in report["checks"]}
+
+
+def test_audit_chain_check(tmp_path: Path) -> None:
+    from mcp_gateway.audit import AuditLog  # noqa: PLC0415
+
+    path = tmp_path / "audit.jsonl"
+    assert doctor.check_audit_chain(path).status == "skip"
+    log = AuditLog(path)
+    for i in range(3):
+        log.write("call", i=i)
+    ok = doctor.check_audit_chain(path)
+    assert (ok.status, ok.summary) == ("ok", "hash chain intact (3 entries)")
+    rows = path.read_bytes().split(b"\n")
+    rows[1] = rows[1].replace(b'"i":1', b'"i":9')
+    path.write_bytes(b"\n".join(rows))
+    broken = doctor.check_audit_chain(path)
+    assert broken.status == "fail"
+    assert "chain broken" in broken.summary

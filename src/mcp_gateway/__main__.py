@@ -9,6 +9,7 @@ a person at a terminal::
     veto-mcp doctor     check the setup, each server, and ways around the gateway
     veto-mcp migrate    bring gateway.yaml / policies.yaml to the current schema
     veto-mcp models     download the search model, or show whether it is there
+    veto-mcp policy     test, explain and suggest policies; built-in templates
 
 When serving, stdout is reserved for MCP protocol messages, so every message,
 including configuration errors, goes to stderr. The commands write their
@@ -21,6 +22,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import anyio
 
@@ -133,6 +135,22 @@ def _parser() -> argparse.ArgumentParser:
         help="start each server once to list its tools in the starter policy",
     )
     init.add_argument("--force", action="store_true", help="replace existing files (kept as .bak)")
+    init.add_argument(
+        "--template",
+        action="append",
+        dest="templates",
+        metavar="NAME[=SERVER]",
+        help=(
+            "start a server from a built-in policy template instead of require_approval "
+            f"(repeatable; {', '.join(_template_names())}). Without =SERVER, the server "
+            "that runs that template's package is picked"
+        ),
+    )
+    init.add_argument(
+        "--project",
+        type=Path,
+        help="the project folder path-scoped templates allow (default: the current folder)",
+    )
 
     install = commands.add_parser("install", help="add the gateway to one MCP client's config")
     install.add_argument("--client", required=True, choices=CLIENT_IDS)
@@ -176,7 +194,105 @@ def _parser() -> argparse.ArgumentParser:
     models = commands.add_parser("models", help="the semantic search model")
     models.add_argument("action", choices=["download", "status"])
     _config_options(models, sub=True)
+
+    audit = commands.add_parser("audit", help="check the audit log's hash chain")
+    audit_sub = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
+    verify = audit_sub.add_parser(
+        "verify",
+        help="check that no entry was changed, removed or inserted",
+        description=(
+            "Walks the audit log from the oldest rotated file to the current one and checks "
+            "each entry's link to the one before it. Exit status 0 if the chain is intact, "
+            "1 if not. A plain chain cannot show that the newest entries were cut off or "
+            "that the whole log was rewritten; see docs/threat-model.md."
+        ),
+    )
+    verify.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    verify.add_argument("--json", action="store_true", help="machine-readable output")
+    _config_options(verify, sub=True)
+
+    _policy_parser(commands)
     return parser
+
+
+def _template_names() -> list[str]:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    return templates.names()
+
+
+def _policy_parser(commands: Any) -> None:
+    policy = commands.add_parser(
+        "policy",
+        help="test, explain and draft policies; built-in templates",
+        description=(
+            "Work on a policy without running the gateway. Each command reads the policy "
+            "the gateway would use (or --policies FILE)."
+        ),
+    )
+    _config_options(policy, sub=True)
+    sub = policy.add_subparsers(dest="policy_command", metavar="ACTION", required=True)
+
+    test = sub.add_parser(
+        "test",
+        help="run sample calls from a file and check each gets the expected verdict",
+        description=(
+            "FILE lists sample calls (tool, arguments) and the verdict each must get "
+            "(expect: allow | deny | require_approval; optional rule: and check:). "
+            "Exit status 0 if all pass, 1 if any fails. See docs/policies.md."
+        ),
+    )
+    test.add_argument("file", type=Path)
+    test.add_argument("-v", "--verbose", action="store_true", help="also list passing cases")
+    _config_options(test, sub=True)
+
+    explain = sub.add_parser(
+        "explain",
+        help="show which rule and check decide one call, and why",
+        description=(
+            'ARGS is one JSON object (\'{"path": "a.txt"}\') or key=value pairs '
+            "(path=a.txt limit=5; values are read as JSON when they parse)."
+        ),
+    )
+    explain.add_argument("tool", help="<server>.<tool>")
+    explain.add_argument("args", nargs="*", metavar="ARGS")
+    explain.add_argument("--session", default="default", help=argparse.SUPPRESS)
+    _config_options(explain, sub=True)
+
+    suggest = sub.add_parser(
+        "suggest",
+        help="draft an allowlist from the calls in the audit log, flagging risky tools",
+        description=(
+            "Reads the audit log (rotated files included) and writes a draft policy with one "
+            "rule per tool that was called. Risky tools (shell, SQL writes, paths outside the "
+            "project, deleting or sending) are set to require_approval and marked # REVIEW. "
+            "Tip: run the gateway with policy.mode: audit-only for a while first."
+        ),
+    )
+    suggest.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    suggest.add_argument(
+        "--project", type=Path, help="the project folder (default: the current folder)"
+    )
+    suggest.add_argument(
+        "--min-calls", type=int, default=1, help="leave out tools called fewer times"
+    )
+    suggest.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
+    suggest.add_argument("--force", action="store_true", help="overwrite --output")
+    _config_options(suggest, sub=True)
+
+    tmpl = sub.add_parser(
+        "templates",
+        help="list the built-in templates, or print one",
+        description="With NAME, prints that template as a policies.yaml (or its sample tests).",
+    )
+    tmpl.add_argument("name", nargs="?")
+    tmpl.add_argument("--server", help="the server name in gateway.yaml (default: NAME)")
+    tmpl.add_argument(
+        "--project", type=Path, help="the project folder (default: the current folder)"
+    )
+    tmpl.add_argument(
+        "--tests", action="store_true", help="print the template's sample calls (a test file)"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -279,6 +395,8 @@ def _init_main(args: argparse.Namespace) -> int:
         rewrite=not args.no_rewrite,
         discover=args.discover,
         force=args.force,
+        templates=args.templates or [],
+        project=args.project.resolve() if args.project else None,
     )
     try:
         return wizard.init(console, options)
@@ -413,8 +531,229 @@ def _models_main(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# --------------------------------------------------------------------------- #
+# policy test / explain / suggest / templates
+# --------------------------------------------------------------------------- #
+def _policy_in_use(args: argparse.Namespace, named: Path | None = None) -> tuple[Any, str, Any]:
+    """(policy, where it came from, policy mode or None) for the policy commands.
+
+    A policy file named on the command line (or by a test file) is read on its
+    own, so it can be tested in CI without a gateway.yaml. Otherwise it is the
+    policy the gateway itself would load, cross-checked against gateway.yaml.
+    """
+    from mcp_gateway.config import (  # noqa: PLC0415
+        has_inline_policy,
+        load_inline_policy,
+        load_policy_config,
+    )
+
+    path = getattr(args, "policies", None) or named
+    if path is not None:
+        policy = load_inline_policy(path) if has_inline_policy(path) else load_policy_config(path)
+        return policy, str(path), None
+    loaded = load_config(
+        load_runtime_settings(
+            config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+        )
+    )
+    where = loaded.settings.policies
+    source = (
+        str(where)
+        if where is not None
+        else "the implicit policy (no policy file, so every server needs approval)"
+    )
+    return loaded.policies, source, loaded.gateway.policy.mode
+
+
+def _policy_test(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import testing  # noqa: PLC0415
+
+    cases = testing.load_cases(args.file)
+    policy, source, _ = _policy_in_use(args, cases.policy)
+    results = testing.run_cases(policy, cases.tests)
+    testing.render_results(results, sys.stdout, source=source, verbose=args.verbose)
+    return EXIT_OK if all(r.passed for r in results) else EXIT_UNHEALTHY
+
+
+def _policy_explain(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import PolicyEngine, testing  # noqa: PLC0415
+
+    try:
+        arguments = testing.parse_arguments(args.args)
+    except ValueError as exc:
+        sys.stderr.write(f"veto-mcp policy explain: {exc}\n")
+        return EXIT_CONFIG
+    policy, source, mode = _policy_in_use(args)
+    explanation = PolicyEngine(policy).explain(args.tool, arguments, session=args.session)
+    testing.render_explanation(explanation, arguments, sys.stdout, source=source, mode=mode)
+    return EXIT_OK
+
+
+def _policy_suggest(args: argparse.Namespace) -> int:
+    from mcp_gateway import audit  # noqa: PLC0415
+    from mcp_gateway.policy import suggest  # noqa: PLC0415
+
+    known: set[str] | None = None
+    audit_path = args.audit_log
+    try:
+        loaded = load_config(
+            load_runtime_settings(
+                config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+            )
+        )
+        known = {s.name for s in loaded.gateway.servers}
+        audit_path = audit_path or loaded.gateway.audit.path
+    except ConfigError:
+        if audit_path is None:
+            raise
+    files = audit.audit_files(audit_path)
+    if not files:
+        sys.stderr.write(
+            f"veto-mcp policy suggest: no audit log at {audit_path}. Run the gateway for a "
+            "while first (policy.mode: audit-only lets every call through and logs it).\n"
+        )
+        return EXIT_UNHEALTHY
+    if args.output is not None and args.output.exists() and not args.force:
+        sys.stderr.write(
+            f"veto-mcp policy suggest: {args.output} exists (pass --force to overwrite)\n"
+        )
+        return EXIT_CONFIG
+    observations = suggest.observe(suggest.read_entries(files))
+    project = (args.project or Path.cwd()).resolve()
+    result = suggest.suggest(
+        observations,
+        project,
+        source=str(audit_path),
+        known_servers=known,
+        min_calls=max(1, args.min_calls),
+    )
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(result.text, encoding="utf-8", newline="\n")
+    else:
+        sys.stdout.write(result.text)
+    where = f" to {args.output}" if args.output is not None else ""
+    sys.stderr.write(
+        f"Drafted {result.tools} rule(s){where}; {result.flagged} flagged for review.\n"
+    )
+    if result.skipped:
+        sys.stderr.write(
+            f"Left out {len(result.skipped)} tool(s) of servers no longer in gateway.yaml: "
+            f"{', '.join(result.skipped[:5])}\n"
+        )
+    return EXIT_OK
+
+
+def _policy_templates(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    if args.name is None:
+        for name in templates.names():
+            t = templates.TEMPLATES[name]
+            aliases = f" (also: {', '.join(t.aliases)})" if t.aliases else ""
+            sys.stdout.write(f"{name}{aliases}\n    {t.description}\n")
+        sys.stdout.write(
+            "\nUse one: `veto-mcp init --template NAME[=SERVER]`, or print it with "
+            "`veto-mcp policy templates NAME --server SERVER`.\n"
+        )
+        return EXIT_OK
+    template = templates.get(args.name)
+    if template is None:
+        sys.stderr.write(
+            f"veto-mcp policy templates: no template {args.name!r} "
+            f"(choose from {', '.join(templates.names())})\n"
+        )
+        return EXIT_CONFIG
+    server = args.server or template.name
+    project = (args.project or Path.cwd()).resolve()
+    if args.tests:
+        samples = template.render_samples(server, project)
+        sys.stdout.write(
+            f"# Sample calls for the {template.name} template: veto-mcp policy test <this file>\n"
+            "version: 1\ntests:\n" + "".join("  " + line for line in samples.splitlines(True))
+        )
+    else:
+        sys.stdout.write(templates.document(server, template, project))
+    return EXIT_OK
+
+
+POLICY_COMMANDS = {
+    "test": _policy_test,
+    "explain": _policy_explain,
+    "suggest": _policy_suggest,
+    "templates": _policy_templates,
+}
+
+
+def _policy_main(args: argparse.Namespace) -> int:
+    configure_logging(getattr(args, "log_level", None) or "WARNING")
+    try:
+        return POLICY_COMMANDS[args.policy_command](args)
+    except ConfigError as exc:
+        sys.stderr.write(f"veto-mcp policy {args.policy_command}: {exc}\n")
+        return EXIT_CONFIG
+
+
+def _audit_main(args: argparse.Namespace) -> int:
+    import json  # noqa: PLC0415
+
+    from mcp_gateway import audit  # noqa: PLC0415
+
+    configure_logging(getattr(args, "log_level", None) or "WARNING")
+    path = args.audit_log
+    if path is None:
+        try:
+            path = _load(args).gateway.audit.path
+        except ConfigError as exc:
+            sys.stderr.write(f"veto-mcp audit verify: {exc}\n")
+            return EXIT_CONFIG
+    report = audit.verify_chain(path)
+    if not report.files:
+        sys.stderr.write(f"veto-mcp audit verify: no audit log at {path}\n")
+        return EXIT_UNHEALTHY
+    if args.json:
+        json.dump(
+            {
+                "ok": report.ok,
+                "files": [str(f) for f in report.files],
+                "entries": report.entries,
+                "unchained": report.unchained,
+                "complete_history": report.complete_history,
+                "last_hash": report.last_hash,
+                "problems": report.problems,
+                "warnings": report.warnings,
+            },
+            sys.stdout,
+            indent=2,
+        )
+        sys.stdout.write("\n")
+        return EXIT_OK if report.ok else EXIT_UNHEALTHY
+    out = sys.stdout
+    out.write(f"{len(report.files)} file(s), {report.entries} entries, oldest first:\n")
+    for file in report.files:
+        out.write(f"  {file}\n")
+    if report.unchained:
+        out.write(f"{report.unchained} entries predate the hash chain and cannot be verified.\n")
+    if not report.complete_history and report.entries > report.unchained:
+        out.write("The oldest entries were rotated away; the chain is checked from there on.\n")
+    for warning in report.warnings:
+        out.write(f"warning: {warning}\n")
+    for problem in report.problems:
+        out.write(f"FAIL: {problem}\n")
+    if report.ok:
+        out.write(f"OK: the chain is intact. Last hash: {report.last_hash}\n")
+        out.write(
+            "(This cannot show that the newest entries were removed: keep the last hash "
+            "somewhere else to check that later.)\n"
+        )
+        return EXIT_OK
+    return EXIT_UNHEALTHY
+
+
 COMMANDS = {
     None: _serve_main,
+    "audit": _audit_main,
+    "policy": _policy_main,
     "serve": _serve_main,
     "init": _init_main,
     "install": _install_main,

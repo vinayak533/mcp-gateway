@@ -20,8 +20,11 @@ Each decision records the rule (`tool:` pattern) and the check that decided
 it (`decision`, `arguments.<name>`, `sql`, `paths[i]`, `rate_limit`); both
 appear in the error the agent sees and in the audit log.
 
-Tools that are denied outright (no rule, or a `deny` rule) are also hidden from
-`search_tools`, so the agent never sees their descriptions.
+Tools that no call could get through are also hidden from `search_tools`, so the
+agent never sees their descriptions: no rule, a `deny` rule, or a rule that needs
+an argument the tool's input schema cannot carry (an `arguments` entry with
+`required: true`, an `sql` or `paths` argument the schema does not have and
+does not allow as an extra property).
 
 Before the policy runs, the gateway validates the arguments against the tool's
 own input schema and fills in schema defaults, so **the policy checks exactly
@@ -32,6 +35,10 @@ what is sent**.
 ```yaml
 version: 1
 default: deny            # the only accepted value
+
+servers:                 # optional: facts every rule for one server shares
+  db:
+    sql_dialect: postgres  # every sql rule of db.* parses as this dialect
 
 rules:
   - tool: server.tool    # or server.*
@@ -49,9 +56,11 @@ rules:
       argument: sql
       allowed_statements: [select]   # select, insert, update, delete
       dialect: sqlite                # sqlite, postgres, mysql, duckdb, tsql, bigquery, snowflake
+      mode: allowlist                # denylist (default) or allowlist, see below
       max_length: 10000
       allow_comments: false
       deny_functions: []             # extra, on top of the built-in dangerous ones
+      allow_functions: []            # allowlist mode: extra functions to allow
     paths:               # optional: arguments that are filesystem paths
       - argument: path
         allowed_dirs: [../data]      # relative to policies.yaml's folder
@@ -60,10 +69,21 @@ rules:
       max_calls: 30
       per_seconds: 60
       scope: tool        # tool (all callers) or session (per client)
+    result:              # optional: this tool's results (unset fields: gateway.yaml `results:`)
+      max_bytes: 65536   # cut results above this (default: limits.max_result_bytes)
+      redact: [secrets, pii]         # [] for none
+      injection: strip   # flag | strip | block
 ```
 
 A `deny` rule cannot have constraints (they would never run). One rule per
 `tool:` value; one sql/path rule per argument.
+
+**SQL dialect.** Each server's SQL is parsed in one dialect. Pin it under
+`servers:` (`servers: {db: {sql_dialect: postgres}}`), or state it on one of the
+server's `sql` rules and the server's other SQL rules share it. A policy whose
+SQL rules have **no** dialect, or two different ones for one server, does not
+load: guessing a dialect is how a parser reads a query differently from the
+database.
 
 ## What the SQL rule rejects
 
@@ -84,6 +104,17 @@ Always, whatever `allowed_statements` says:
   `benchmark`, `xp_cmdshell`, `openrowset` and more, plus `deny_functions`;
 - NUL, control and invisible characters.
 
+**`mode: allowlist`** goes further: the query must be one `SELECT` (or a
+`UNION` of them, or a subquery), and every node of its tree must be a construct
+known to be safe (tables, columns, joins, filters, grouping, ordering, window
+functions, `CASE`, casts, literals) and every function a known-safe one
+(arithmetic, string, date, aggregate and JSON-reading functions). Anything else
+is denied, including functions the catalog has never heard of; add the ones you
+need with `allow_functions: [similarity, ...]` (the dangerous ones above can
+never be allowed). The denylist still runs in allowlist mode as a backstop. The
+shipped policies and the `sqlite` and `postgres` templates use allowlist mode;
+`denylist` stays the default so existing policies keep working.
+
 **Also use a read-only database role.** The rule parses with sqlglot, not your
 database's parser.
 
@@ -96,22 +127,39 @@ database's parser.
   (fullwidth `．．／`);
 - Windows device names (`NUL`, `CON.txt`, ...), alternate data streams
   (`file:stream`), UNC and device paths (`\\server\share`, `\\?\C:\`);
-- anything whose real path (symlinks followed) is not inside an allowed dir.
+- a leading `~` (`~/.ssh/id_rsa`, `~root`): the check would read it as a
+  folder named `~`, but many servers (server-filesystem among them) expand it
+  to a home folder;
+- a segment ending in a dot or a space (`secret.txt.`, `dir /x`): Windows
+  strips those, so the name checked would not be the name opened;
+- anything whose real path (symlinks and junctions followed) is not inside an
+  allowed dir. "Inside" is decided by **file identity**: the target, or one of
+  its existing parent folders, must be the very same folder as an allowed one.
+  So `C:\Program Files`, `c:\program files` and the 8.3 name `C:\PROGRA~1` are
+  one folder, and two
+  folders that differ only in case inside a case-sensitive NTFS folder are two.
+  An allowed folder that does not exist yet is compared by name.
+
+The check runs before the server opens the file: a link created in between is
+not caught (see [limitations.md](limitations.md)).
 
 ## Recipes
 
 Read-only database tool:
 
 ```yaml
-- tool: db.query
-  decision: allow
-  sql: {argument: sql, allowed_statements: [select], dialect: postgres}
-  arguments:
-    limit: {minimum: 1, maximum: 1000}
-  rate_limit: {max_calls: 60, per_seconds: 60, scope: session}
+servers:
+  db: {sql_dialect: postgres}
+rules:
+  - tool: db.query
+    decision: allow
+    sql: {argument: sql, mode: allowlist}
+    arguments:
+      limit: {minimum: 1, maximum: 1000}
+    rate_limit: {max_calls: 60, per_seconds: 60, scope: session}
 ```
 
-Writes need a person:
+Writes need a person (same `db` server, so the pinned dialect applies):
 
 ```yaml
 - tool: db.query_write
@@ -150,12 +198,171 @@ Messages out of the system (exfiltration channels) should never be plain
     to: {required: true, pattern: "[^@]+@example\\.com"}
 ```
 
+Results that should never reach the model unmasked:
+
+```yaml
+- tool: crm.lookup_customer
+  decision: allow
+  result: {redact: [pii], injection: block, max_bytes: 32768}
+```
+
+## Results
+
+After a tool runs, its result is cleaned (terminal escapes, hidden characters),
+then **redacted**, **cut to size**, and **checked for instructions** aimed at
+the AI, in that order. Gateway-wide defaults are in `gateway.yaml`
+(`results:`, see [configuration.md](configuration.md#results)); a rule's
+`result:` overrides them for its tool, field by field.
+
+| Field | Values | Effect |
+| --- | --- | --- |
+| `redact` | `secrets`, `pii` | `secrets`: token-shaped strings (`sk-...`, `ghp_...`, AWS keys, JWTs, private keys) and the secret values in gateway.yaml become `[REDACTED:secret]`. `pii`: emails, card numbers that pass the Luhn check, US SSNs (`123-45-6789`) and phone numbers become `[REDACTED:email]` and so on. The audit entry counts what was hidden |
+| `max_bytes` | 1024 or more | results above it are cut (text kept up to about half the limit, other blocks replaced by a note) |
+| `injection` | `flag` (default), `strip`, `block` | `flag`: a warning is put in front. `strip`: the lines that look like instructions are removed, then the result is checked again and blocked if anything is still found. `block`: the agent gets an error saying the tool **ran** but its result was withheld, so it does not run it again |
+
+All of this is pattern matching: it reduces exposure, it is not a guarantee.
+
+## Templates
+
+Built-in rules for well-known servers, written for their real tool names. Each
+ends with a `<server>.*` rule, so a tool the server adds later gets a decision
+someone chose rather than the bare default.
+
+| Template | For | What it does |
+| --- | --- | --- |
+| `filesystem` (`fs`) | `@modelcontextprotocol/server-filesystem` | reads inside the project run; writes, edits and moves inside it need approval; nothing outside it |
+| `github` | `github-mcp-server`, `@modelcontextprotocol/server-github` | reads run (rate-limited); every write (comments, PRs, merges, pushes) needs approval |
+| `postgres` (`pg`) | `@modelcontextprotocol/server-postgres`, `postgres-mcp` | one `SELECT` per call; everything else denied |
+| `sqlite` | `mcp-server-sqlite`, `examples/sqlite_server.py` | one `SELECT` per call, schema listing; writes denied |
+| `slack` | `@modelcontextprotocol/server-slack` | reads run (rate-limited); posting, replying and reacting need approval |
+| `fetch` (`web`) | `mcp-server-fetch` | public `https://` host names only (no `http`, localhost, IP addresses or user info), rate-limited |
+
+Use them when setting up, or print one to paste into an existing policy:
+
+```bash
+veto-mcp init --template filesystem --template sqlite=notes   # NAME[=SERVER]
+veto-mcp policy templates                                     # list them
+veto-mcp policy templates github --server gh                  # print as policies.yaml
+veto-mcp policy templates github --server gh --tests          # its sample calls
+```
+
+Without `=SERVER`, `init` applies a template to every imported server that runs
+its package. `filesystem` is scoped to `--project` (default: the current
+folder). The `fetch` pattern checks the URL, not where its name resolves: a
+public name that points at a private address still passes, so run the server
+where it cannot reach your network if that matters.
+
+## Modes: rolling a policy out
+
+`policy.mode` in `gateway.yaml` (or `MCP_GATEWAY__POLICY__MODE`):
+
+| Mode | The call | The audit log |
+| --- | --- | --- |
+| `enforce` (default) | allowed, denied or sent for approval by the policy | the verdict |
+| `audit-only` | **forwarded, whatever the policy says**; no approval is asked | the verdict it would have had, with `mode` and `enforced: false` |
+| `dry-run` | never forwarded; the agent gets an error saying what the policy would have done | the verdict, `status: dry_run` |
+
+The other checks stay on in every mode: unknown tools, schema validation, size
+limits, changed tool definitions, and "no audit line, no call". In `audit-only`
+`search_tools` shows every tool, including the ones the policy would deny, so
+their use shows up in the log. `dry-run` is a rehearsal of `enforce`, so it
+hides the same tools `enforce` hides.
+
+The mode lives in `gateway.yaml` and not in `policies.yaml` on purpose: the
+policy hot-reloads, so if the mode lived there, one edit could switch
+enforcement off without a restart. The gateway logs a warning at startup when
+it is not enforcing.
+
+A typical rollout: run in `audit-only` for a few days, draft a policy with
+`policy suggest`, review it, check it with `policy test`, then switch to
+`enforce`.
+
 ## Testing a policy
 
 ```bash
-veto-mcp --check               # schema and cross-references
-make test                      # includes the bypass corpus in tests/test_policy.py
+veto-mcp --check                                   # schema and cross-references
+veto-mcp policy test checks/policy-tests.yaml      # sample calls and expected verdicts
+veto-mcp policy explain files.read_file path=../x  # which rule and check decide one call
+veto-mcp policy suggest -o draft.yaml              # a draft allowlist from the audit log
 ```
+
+Each command uses the policy the gateway would load, or `--policies FILE` (read
+on its own, without `gateway.yaml`, which is handy in CI).
+
+### `policy test`
+
+```yaml
+version: 1
+policy: ../config/policies.yaml   # optional, relative to this file
+tests:
+  - name: reads inside the project
+    tool: files.read_file
+    arguments: {path: notes.txt}
+    expect: allow                 # allow | deny | require_approval
+  - name: no climbing out
+    tool: files.read_file
+    arguments: {path: ../secrets.txt}
+    expect: deny
+    rule: files.read_file         # optional: the rule that must decide it
+    check: paths[0]               # optional: the check that must decide it
+  - name: the rate limit holds
+    tool: sqlite.run_query
+    arguments: {sql: SELECT 1}
+    repeat: 31                    # make the call 31 times; check the last verdict
+    expect: deny
+    check: rate_limit
+```
+
+Every case starts with a fresh rate limiter, so cases never affect each other.
+The exit status is 0 when every case passes and 1 when any fails (`-v` lists
+the passing ones too), so it fits in CI or a pre-commit hook.
+
+### `policy explain`
+
+```text
+$ veto-mcp policy explain sqlite.run_query '{"sql": "DELETE FROM notes"}'
+policy     config/policies.yaml
+tool       sqlite.run_query
+arguments  {"sql": "DELETE FROM notes"}
+rule       exact rule 'sqlite.run_query'
+           its reason: Read-only queries only.
+checks
+  ok    arguments.max_rows: 'max_rows' not given (optional)
+  FAIL  sql: DELETE statements are not allowed (allowed: select)
+  --    rate_limit: not checked (an earlier check decided)
+verdict    DENY
+decided by rule 'sqlite.run_query', check sql
+reason     DELETE statements are not allowed (allowed: select)
+```
+
+Arguments are one JSON object or `key=value` pairs (`limit=5` is a number,
+`path=a b.txt` a string). The explanation comes from the same code that
+decides real calls, so it cannot disagree with the gateway.
+
+### `policy suggest`
+
+Reads the `call` entries of the audit log (rotated files included) and writes a
+draft with one rule per tool that was called:
+
+- a tool with nothing risky about it gets `allow`, plus a `paths` rule for
+  each argument that only ever held paths inside `--project`, and an `sql`
+  rule for each argument that only ever held one `SELECT`;
+- a **risky** tool gets `require_approval` and a `# REVIEW` comment saying
+  why: it runs shell commands, it wrote SQL (or its name says it does), it
+  touched paths outside the project, or its name says it deletes, sends or
+  publishes something. It is never set to `allow`: that is your call;
+- what the current policy chose on purpose is kept: a tool whose latest call
+  hit an explicit `deny` rule stays `deny`, and one under a `require_approval`
+  rule (other than the default) stays at least `require_approval`.
+
+Values the log redacted or cut short are ignored rather than guessed at. If an
+argument was missing from some calls, the tool gets `require_approval` and a
+note, because a `paths` or `sql` rule would deny those calls and leaving it off
+would allow any value. The draft is a starting point: it allows what agents
+did, not what they should be allowed to do. Read it, then `policy test` it.
+
+Options: `--audit-log`, `--project`, `--min-calls N`, `-o FILE` (`--force` to
+overwrite). Tools of servers that are no longer in `gateway.yaml` are left out.
 
 Add your own bypass attempts to `tests/test_policy.py`; every case there must
 stay denied.

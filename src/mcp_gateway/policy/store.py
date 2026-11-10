@@ -75,7 +75,7 @@ class PolicyStore:
             return False
         try:
             config = self._loader() if self._loader else load_policy_config(self.path)
-            unknown = sorted({r.server for r in config.rules} - self._known)
+            unknown = sorted(config.server_names - self._known)
             if unknown:
                 raise ConfigError(self.path, [f"unknown server(s): {', '.join(unknown)}"])
         except ConfigError as exc:

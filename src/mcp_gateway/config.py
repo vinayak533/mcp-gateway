@@ -81,9 +81,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from mcp_gateway import paths
 from mcp_gateway.policy.models import (
     ArgumentConstraint,
+    InjectionAction,
     PathRule,
     PolicyConfig,
     RateLimit,
+    RedactKind,
     SqlRule,
     ToolRule,
 )
@@ -364,9 +366,22 @@ class SearchSettings(_Strict):
         return self
 
 
+PolicyMode = Literal["enforce", "audit-only", "dry-run"]
+
+
 class PolicySettings(_Strict):
     reload_seconds: Annotated[float, Field(ge=0)] = Field(
         2.0, description="How often policies.yaml is checked for changes. 0 disables hot reload."
+    )
+    mode: PolicyMode = Field(
+        "enforce",
+        description=(
+            "enforce: the policy decides. audit-only: every call is forwarded and the "
+            "verdict the policy would have given is only logged. dry-run: nothing is "
+            "forwarded; the agent is told what the policy would have done. Lives here, "
+            "not in policies.yaml, so a hot-reloaded policy edit can never switch "
+            "enforcement off."
+        ),
     )
 
 
@@ -435,6 +450,32 @@ class LimitSettings(_Strict):
     max_query_chars: Annotated[int, Field(ge=16)] = 1000
 
 
+class ResultSettings(_Strict):
+    """What happens to every tool result. A policy rule's ``result:`` overrides it per tool."""
+
+    redact: list[RedactKind] = Field(
+        default_factory=list,
+        description=(
+            "Mask in results: secrets (token-shaped strings and the secrets in this config) "
+            "and/or pii (emails, card numbers, US SSNs, phone numbers). [] for none."
+        ),
+    )
+    injection: InjectionAction = Field(
+        "flag",
+        description=(
+            "A result that looks like instructions to the AI: flag (add a warning), strip "
+            "(remove those lines; block if any remains) or block (withhold the result)."
+        ),
+    )
+
+    @field_validator("redact")
+    @classmethod
+    def _unique_redact(cls, value: list[RedactKind]) -> list[RedactKind]:
+        if len(set(value)) != len(value):
+            raise ValueError("redact has duplicates")
+        return value
+
+
 class SecuritySettings(_Strict):
     pin_tool_definitions: bool = Field(
         True,
@@ -477,6 +518,7 @@ class GatewayConfig(_Strict):
     approval: ApprovalSettings = Field(default_factory=ApprovalSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
     limits: LimitSettings = Field(default_factory=LimitSettings)
+    results: ResultSettings = Field(default_factory=ResultSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     serve: ServeSettings = Field(default_factory=ServeSettings)
 

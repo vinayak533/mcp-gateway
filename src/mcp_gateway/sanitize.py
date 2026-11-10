@@ -6,12 +6,15 @@ can put instructions for the model in them ("tool poisoning", prompt
 injection). The gateway cannot make an LLM immune to that, but it can:
 
 * strip terminal escapes and invisible characters (zero-width, bidi
-  overrides) that hide text from a human reviewer;
+  overrides) that hide text from a human reviewer, across the whole definition
+  the model reads: title, description, annotations' title, input and output
+  schemas (icons and ``_meta`` are dropped);
 * cap lengths;
 * flag text that looks like instructions to the model, and say so next to it;
-* refuse tool definitions it cannot clean (hidden characters in property
-  names, schemas nested too deeply to walk);
-* fingerprint each tool's definition so a later change ("rug pull") is noticed.
+* refuse tool definitions it cannot clean or show honestly (hidden characters
+  in property names or data values, schemas too large or nested too deeply);
+* fingerprint each tool's cleaned definition so a later change ("rug pull") is
+  noticed.
 
 Two rules hold throughout:
 
@@ -19,10 +22,14 @@ Two rules hold throughout:
   pattern misses it; removing them afterwards would hand the model the phrase
   intact. :func:`find_injection` therefore reads the text with those
   characters already taken out.
-* **Never rewrite what is sent downstream.** A schema's ``default`` is filled
-  into the arguments and its ``enum`` constrains them, so the gateway validates
-  against the schema as the server sent it and only shows the model a cleaned
-  copy (:func:`clean_schema`).
+* **Show data exactly as the server checks it.** A schema's ``default`` is
+  filled into the arguments and its ``enum`` constrains them, so the gateway
+  validates against the schema as the server sent it, and the model is shown
+  those data values unchanged: only prose (descriptions, titles, ``examples``,
+  ``$comment``) is cleaned (:func:`clean_schema`). Data that holds escape, bidi
+  or tag characters could not be shown honestly either way, so such a tool is
+  refused (:func:`tool_problem`) rather than shown one value and checked
+  against another.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Literal
 
 import mcp_types
 
@@ -143,69 +150,135 @@ def find_injection(text: str) -> str | None:
 
 
 # --------------------------------------------------------------------------- #
-# Tool input schemas
+# Tool definitions
 # --------------------------------------------------------------------------- #
-# Schema annotations that are free text for the reader; these are length-capped too.
+# A schema holds two kinds of string. *Prose* is only read: ``description``,
+# ``title`` and ``$comment`` (and ``examples``, which are display-only). It gets
+# the full :func:`clean_text` and a length cap, like a tool description.
+# Everything else is *data*, which validation reads or which is sent downstream:
+# ``enum``, ``default``, ``const``, ``pattern``, property names. Data is never
+# rewritten, so the model is shown exactly the value the server checks. Data may
+# keep what real text needs (carriage returns, zero-width joiners: what the light
+# :func:`clean_result_text` leaves), and a schema whose data holds anything that
+# disguises text is refused by :func:`schema_problem` instead of being cleaned.
+#
+# So for every tool the gateway accepts, the copy the model sees and the schema
+# the gateway validates against differ only in prose, and a fingerprint of the
+# copy (:func:`definition_fingerprint`) covers everything validation relies on.
 _PROSE_KEYS = frozenset({"description", "title", "$comment"})
+_DISPLAY_KEYS = frozenset({"examples"})
+_DATA_KEYS = frozenset({"default", "const", "enum"})
+# Keywords whose value maps *names* (of properties, definitions) to subschemas.
+_NAME_MAPS = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+)
 MAX_SCHEMA_DEPTH = 12
+MAX_SCHEMA_BYTES = 64 * 1024
+MAX_TITLE_CHARS = 200
+
+Position = Literal["schema", "names", "data", "display"]
+"""Where a schema node sits: among keywords, in a name map, in data, in display-only text."""
+
+
+def _child_position(position: Position, key: str, value: Any) -> Position:
+    if position in ("data", "display"):
+        return position
+    if position == "names":
+        return "schema"
+    if key in _DISPLAY_KEYS:
+        return "display"
+    if key in _DATA_KEYS:
+        return "data"
+    if key in _NAME_MAPS and isinstance(value, dict):
+        return "names"
+    return "schema"
+
+
+def _is_prose(position: Position, key: str, value: Any) -> bool:
+    return position == "schema" and key in _PROSE_KEYS and isinstance(value, str)
+
+
+def _json_bytes(value: Any) -> int:
+    data = json.dumps(value, ensure_ascii=False, default=str)
+    return len(data.encode("utf-8", "surrogatepass"))
 
 
 def schema_problem(schema: Any) -> str | None:
-    """Why a tool's input schema cannot be shown to the model safely, or ``None``.
+    """Why a tool's schema cannot be shown to the model safely, or ``None``.
 
-    Two things cannot be fixed by cleaning, so the tool is refused instead:
+    These cannot be fixed by cleaning, so the tool is refused instead:
 
-    * nesting deeper than :data:`MAX_SCHEMA_DEPTH`, which the gateway will not
-      walk (text hidden below the limit would be neither cleaned nor scanned);
+    * a schema over :data:`MAX_SCHEMA_BYTES`, or nested deeper than
+      :data:`MAX_SCHEMA_DEPTH` (the gateway will not walk it, so text hidden
+      below the limit would be neither cleaned nor scanned);
     * a key (a property name, say) with hidden or control characters. Keys are
       sent downstream as argument names, so they cannot be rewritten, and no
-      honest schema has them.
+      honest schema has them;
+    * a data value (``enum``, ``default``, ``pattern``...) with terminal escapes,
+      control characters, bidi overrides or tag characters. Data is shown to the
+      model exactly as the server will check it, so it cannot be cleaned either.
     """
-    return _schema_problem(schema, 0)
+    if _json_bytes(schema) > MAX_SCHEMA_BYTES:
+        return f"is larger than {MAX_SCHEMA_BYTES} bytes"
+    return _schema_problem(schema, 0, "schema")
 
 
-def _schema_problem(node: Any, depth: int) -> str | None:
+def _schema_problem(node: Any, depth: int, position: Position) -> str | None:
+    if isinstance(node, str):
+        hidden = position != "display" and clean_result_text(node) != node
+        return "has a value with terminal escapes or hidden characters" if hidden else None
     if not isinstance(node, dict | list):
         return None
     if depth > MAX_SCHEMA_DEPTH:
         return f"is nested deeper than {MAX_SCHEMA_DEPTH} levels"
-    if isinstance(node, dict):
-        for key in node:
-            if not isinstance(key, str) or clean_text(key) != key:
-                return "has a key with hidden or control characters"
-    children = node.values() if isinstance(node, dict) else node
-    for child in children:
-        problem = _schema_problem(child, depth + 1)
-        if problem:
-            return problem
-    return None
+    return next((p for p in _child_problems(node, depth, position) if p), None)
 
 
-def clean_schema(node: Any, max_chars: int | None = None, depth: int = 0) -> Any:
-    """A copy of a JSON schema with every string cleaned, for showing to the model.
+def _child_problems(
+    node: dict[Any, Any] | list[Any], depth: int, position: Position
+) -> Iterator[str | None]:
+    """The problem (or None) of each child, lazily, so the first one found ends the walk."""
+    if isinstance(node, list):
+        for item in node:
+            yield _schema_problem(item, depth + 1, position)
+        return
+    for key, value in node.items():
+        if position != "display" and (not isinstance(key, str) or clean_text(key) != key):
+            yield "has a key with hidden or control characters"
+            return
+        if not _is_prose(position, key, value):
+            yield _schema_problem(value, depth + 1, _child_position(position, key, value))
 
-    Everything in a schema reaches the model: parameter descriptions, but also
-    ``enum`` and ``default`` values, ``examples`` and ``$comment``. All of it
-    gets :func:`clean_text`; prose annotations are also capped at ``max_chars``.
 
-    The result is for display only. Validate arguments and fill defaults from
-    the schema as the server sent it, never from this copy. Raises
-    ``ValueError`` for a schema that :func:`schema_problem` rejects as too deep.
+def clean_schema(node: Any, max_chars: int | None = None) -> Any:
+    """A copy of a JSON schema for showing to the model.
+
+    Prose (descriptions, titles, ``$comment``, ``examples``) gets
+    :func:`clean_text` and is capped at ``max_chars``. Data gets the light
+    :func:`clean_result_text`, which changes nothing in a schema that passed
+    :func:`schema_problem`. Validate arguments and fill defaults from the schema
+    as the server sent it all the same. Raises ``ValueError`` for a schema
+    nested deeper than :data:`MAX_SCHEMA_DEPTH`.
     """
+    return _clean(node, max_chars, 0, "schema")
+
+
+def _clean(node: Any, max_chars: int | None, depth: int, position: Position) -> Any:
     if isinstance(node, str):
-        return clean_text(node)
+        return clean_text(node, max_chars) if position == "display" else clean_result_text(node)
     if not isinstance(node, dict | list):
         return node
     if depth > MAX_SCHEMA_DEPTH:
         raise ValueError(f"schema is nested deeper than {MAX_SCHEMA_DEPTH} levels")
     if isinstance(node, list):
-        return [clean_schema(item, max_chars, depth + 1) for item in node]
+        return [_clean(item, max_chars, depth + 1, position) for item in node]
     out: dict[str, Any] = {}
     for key, value in node.items():
-        if key in _PROSE_KEYS and isinstance(value, str):
-            out[key] = clean_text(value, max_chars)
+        shown = clean_text(str(key)) if position == "display" else key
+        if _is_prose(position, key, value):
+            out[shown] = clean_text(value, max_chars)
         else:
-            out[key] = clean_schema(value, max_chars, depth + 1)
+            out[shown] = _clean(value, max_chars, depth + 1, _child_position(position, key, value))
     return out
 
 
@@ -224,9 +297,59 @@ def _schema_strings(node: Any, depth: int = 0) -> Iterator[str]:
             yield from _schema_strings(item, depth + 1)
 
 
+def tool_problem(tool: mcp_types.Tool) -> str | None:
+    """Why this tool cannot be offered at all (cleaning would not make it safe), or None."""
+    if not SAFE_TOOL_NAME.fullmatch(tool.name):
+        return "its name has characters that are not allowed"
+    problem = schema_problem(tool.input_schema)
+    if problem:
+        return f"its input schema {problem}"
+    if tool.output_schema is not None:
+        problem = schema_problem(tool.output_schema)
+        if problem:
+            return f"its output schema {problem}"
+    return None
+
+
+def clean_tool(tool: mcp_types.Tool, max_chars: int | None = None) -> mcp_types.Tool:
+    """The copy of a tool definition the model is shown: the whole surface, cleaned.
+
+    Every string in the definition is cleaned: the title, the description, the
+    annotations' title, and the input and output schemas (:func:`clean_schema`).
+    The name was checked by :func:`tool_problem`. Icons and ``_meta`` are
+    dropped: the gateway never shows them, and an icon URL or a ``_meta`` blob is
+    one more place for text to hide. Only call it on a tool that
+    :func:`tool_problem` accepted.
+    """
+    annotations = tool.annotations
+    if annotations is not None and annotations.title is not None:
+        annotations = annotations.model_copy(
+            update={"title": clean_text(annotations.title, MAX_TITLE_CHARS)}
+        )
+    output = tool.output_schema
+    return tool.model_copy(
+        update={
+            "title": clean_text(tool.title, MAX_TITLE_CHARS) if tool.title else None,
+            "description": clean_text(tool.description or "", max_chars),
+            "input_schema": clean_schema(tool.input_schema, max_chars),
+            "output_schema": clean_schema(output, max_chars) if output is not None else None,
+            "annotations": annotations,
+            "icons": None,
+            "meta": None,
+        }
+    )
+
+
 def tool_injection(tool: mcp_types.Tool) -> str | None:
-    """Injection-looking text anywhere in a tool's title, description or schema."""
-    texts = [tool.title or "", tool.description or "", *_schema_strings(tool.input_schema)]
+    """Injection-looking text anywhere in a tool definition the model can read."""
+    annotations_title = tool.annotations.title if tool.annotations else None
+    texts = [
+        tool.title or "",
+        tool.description or "",
+        annotations_title or "",
+        *_schema_strings(tool.input_schema),
+        *_schema_strings(tool.output_schema or {}),
+    ]
     for text in texts:
         found = find_injection(text)
         if found:
@@ -235,13 +358,22 @@ def tool_injection(tool: mcp_types.Tool) -> str | None:
 
 
 def definition_fingerprint(tool: mcp_types.Tool) -> str:
-    """Hash of everything the model or the policy relies on in a tool definition."""
+    """Hash of a tool definition, for noticing a later change ("rug pull").
+
+    Pass the cleaned copy (:func:`clean_tool`). Its fingerprint covers what the
+    model is shown, which is also everything validation relies on (see the note
+    above :data:`MAX_SCHEMA_DEPTH`). A change that only touches hidden characters
+    in prose, or text past the description cap, is one nobody can see, so it is
+    not counted as a change.
+    """
     payload = {
         "name": tool.name,
         "title": tool.title,
         "description": tool.description,
         "input_schema": tool.input_schema,
+        "output_schema": tool.output_schema,
         "annotations": tool.annotations.model_dump(mode="json") if tool.annotations else None,
+        "execution": tool.execution.model_dump(mode="json") if tool.execution else None,
     }
     data = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(data.encode("utf-8", "surrogatepass")).hexdigest()

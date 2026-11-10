@@ -104,11 +104,21 @@ def check_config(
         f"{len(cfg.enabled_servers)} of {len(cfg.servers)} servers enabled, "
         f"{len(loaded.policies.rules)} policy rules",
         f"approval methods: {', '.join(cfg.approval.methods)}",
+        f"policy mode: {cfg.policy.mode}",
     ]
     status: Status = "ok"
     summary = "valid"
     fix = None
-    if not cfg.servers:
+    if cfg.policy.mode != "enforce":
+        what = (
+            "every call is forwarded" if cfg.policy.mode == "audit-only" else "no call is forwarded"
+        )
+        status, summary = (
+            "warn",
+            f"valid, but the policy is NOT enforced (mode {cfg.policy.mode}: {what})",
+        )
+        fix = "set `policy: {mode: enforce}` in gateway.yaml when you are done observing"
+    elif not cfg.servers:
         status, summary = "warn", "valid, but there are no downstream servers"
         fix = "`veto-mcp init` imports the servers your MCP clients already use"
     elif loaded.policy_source == "none":
@@ -316,6 +326,32 @@ def check_permissions(loaded: LoadedConfig) -> Check:
     )
 
 
+def check_audit_chain(path: Path) -> Check:
+    """The audit log's hash chain (``veto-mcp audit verify``), if there is a log yet."""
+    from mcp_gateway.audit import verify_chain  # noqa: PLC0415
+
+    try:
+        report = verify_chain(path)
+    except OSError as exc:
+        return Check("audit", "Audit log", "warn", f"cannot read {path}: {exc}")
+    if not report.files:
+        return Check("audit", "Audit log", "skip", "no audit log yet")
+    details = [*report.problems, *report.warnings]
+    if not report.ok:
+        return Check(
+            "audit",
+            "Audit log",
+            "fail",
+            f"the hash chain is broken: {report.problems[0]}",
+            details,
+            fix="entries were changed, removed or inserted; run `veto-mcp audit verify`",
+        )
+    summary = f"hash chain intact ({report.entries} entries)"
+    if report.unchained:
+        summary += f"; {report.unchained} older entries predate the chain"
+    return Check("audit", "Audit log", "warn" if report.warnings else "ok", summary, details)
+
+
 def _claude_code_denies_bash(cwd: Path, env: Mapping[str, str]) -> bool:
     home = Path(env.get("HOME") or env.get("USERPROFILE") or Path.home())
     for path in (
@@ -486,6 +522,7 @@ def run(
             checks.append(Check("model", "Search model", "skip", "not checked (--no-model)"))
         checks.append(check_ports(loaded.gateway))
         checks.append(check_permissions(loaded))
+        checks.append(check_audit_chain(loaded.gateway.audit.path))
     checks.extend(check_bypass(loaded, cwd, env))
     return checks
 

@@ -167,6 +167,9 @@ reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
 | Task | Linux / macOS | Windows |
 | --- | --- | --- |
 | Check the whole setup | `veto-mcp doctor` | `veto-mcp doctor` |
+| Check a policy against sample calls | `veto-mcp policy test FILE` | `veto-mcp policy test FILE` |
+| See why a call is allowed or denied | `veto-mcp policy explain TOOL key=value` | `veto-mcp policy explain TOOL key=value` |
+| Draft a policy from the audit log | `veto-mcp policy suggest -o draft.yaml` | `veto-mcp policy suggest -o draft.yaml` |
 | Lint, type-check, test | `make check` | `.\make.ps1 check` |
 | Tests with the coverage gate | `make coverage` | `.\make.ps1 coverage` |
 | Dependency vulnerability scan | `make audit-deps` | `.\make.ps1 audit-deps` |

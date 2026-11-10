@@ -260,7 +260,9 @@ def test_sql_allowed_statements_and_options() -> None:
 
 
 def test_sql_missing_argument_is_denied() -> None:
-    engine = PolicyEngine(policy("rules: [{tool: db.q, decision: allow, sql: {argument: sql}}]"))
+    engine = PolicyEngine(
+        policy("rules: [{tool: db.q, decision: allow, sql: {argument: sql, dialect: sqlite}}]")
+    )
     result = engine.evaluate("db.q", {})
     assert result.denied
     assert result.check == "sql"

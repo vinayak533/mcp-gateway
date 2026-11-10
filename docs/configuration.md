@@ -144,6 +144,7 @@ and rerun `make eval-search` after changing models or tools.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `reload_seconds` | `2` | how often `policies.yaml` is checked for edits; `0` disables hot reload |
+| `mode` | `enforce` | `enforce`; `audit-only` (forward every call, log the verdict it would have had); `dry-run` (forward nothing, tell the agent the verdict). See [policies.md](policies.md#modes-rolling-a-policy-out) |
 
 ### `approval`
 
@@ -179,13 +180,29 @@ offered at all: unsafe name, oversized or over-deep schema, hidden characters
 in a property name; once per tool and reason). A `call` entry has `correlation_id`, `session`,
 `tool`, `arguments` (redacted), `decision`, `rule`, `check`, `reason`,
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
-`suspicious_result`, `policy_version`.
+`redacted` (counts by kind), `suspicious_result`, `result_stripped`,
+`result_blocked`, `policy_version`.
+
+Every entry starts with `prev`, the sha256 of the line before it (64 zeros for
+the very first entry), and the chain runs on across rotated files. Check it:
+
+```bash
+veto-mcp audit verify          # exit 0: intact; 1: an entry was changed, removed or inserted
+veto-mcp audit verify --json
+```
+
+`veto-mcp doctor` runs the same check. Several gateways (one per stdio client)
+can share one log: writes take a lock on `audit.jsonl.lock`. A chain cannot
+show that the newest entries were cut off, or that the whole log was rewritten;
+note the last hash `verify` prints somewhere else if that matters.
 
 `status` is one of: `ok`, `tool_error` (the tool ran and reported an error),
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
 `blocked_changed_definition`, `approval_pending`, `approval_rejected`,
-`approval_timeout`, `approval_unavailable`, `unavailable`, `timeout`,
-`downstream_error`, `audit_unavailable`, `internal_error`.
+`approval_timeout`, `approval_unavailable`, `approval_stale` (approved, but the
+tool's definition or the policy changed while the person was deciding),
+`result_blocked` (the tool ran; its result was withheld), `unavailable`,
+`timeout`, `downstream_error`, `audit_unavailable`, `dry_run`, `internal_error`.
 
 ### `limits`
 
@@ -195,6 +212,18 @@ in a property name; once per tool and reason). A `call` entry has `correlation_i
 | `max_result_bytes` | `1048576` | larger results are truncated (text kept up to half, binary removed) |
 | `max_description_chars` | `2000` | downstream descriptions are cut to this |
 | `max_query_chars` | `1000` | search queries are cut to this |
+
+A policy rule's `result.max_bytes` overrides `max_result_bytes` for one tool.
+
+### `results`
+
+What happens to every tool result before the agent sees it. A policy rule's
+`result:` overrides these per tool ([policies.md](policies.md#results)).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `redact` | `[]` | `secrets` (token-shaped strings and the secret values in this file) and/or `pii` (emails, Luhn-valid card numbers, US SSNs, phone numbers), replaced by `[REDACTED:<kind>]` |
+| `injection` | `flag` | a result that looks like instructions to the AI: `flag` (warn in front), `strip` (remove those lines; block if anything remains), `block` (withhold it; the agent is told the tool ran) |
 
 ### `security`
 

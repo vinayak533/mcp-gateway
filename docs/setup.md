@@ -42,6 +42,7 @@ veto-mcp init --client cursor --client vscode   # only these clients
 veto-mcp init --no-rewrite    # import, but leave the client configs alone
 veto-mcp init --discover      # start each server once, list its tools in the policy
 veto-mcp init --config-dir ./somewhere          # write the files elsewhere
+veto-mcp init --template filesystem --template sqlite=notes   # built-in policy templates
 ```
 
 1. **Detects** each client's config (below) that exists. A file that cannot
@@ -61,6 +62,12 @@ veto-mcp init --config-dir ./somewhere          # write the files elsewhere
    `<server>.*: require_approval` rule per imported server, so every call
    waits for your yes until you give trusted tools their own `allow` rules.
    With `--discover`, each server's tools are listed as commented-out rules.
+   `--template NAME[=SERVER]` (repeatable) gives a server a built-in template
+   instead: `filesystem`, `github`, `postgres`, `sqlite`, `slack` or `fetch`
+   (see [policies.md](policies.md#templates)). Without `=SERVER` it applies to
+   each imported server that runs that template's package; `filesystem` is
+   scoped to `--project` (default: the current folder). A template that
+   matches no server is an error, and nothing is written.
 4. **Offers to rewrite** each client config it imported from so that the
    gateway is its only MCP server. Only the server key changes
    (`mcpServers`, `servers` or `context_servers`); the rest of the file is

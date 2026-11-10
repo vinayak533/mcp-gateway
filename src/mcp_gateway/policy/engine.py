@@ -15,7 +15,8 @@ Evaluation order for ``<server>.<tool>``:
 5. The rule's decision (``allow`` or ``require_approval``) applies.
 
 Any exception inside evaluation is itself a **deny** (``rule="internal-error"``).
-Each :class:`PolicyDecision` names the rule and the check that decided it.
+Each :class:`PolicyDecision` names the rule and the check that decided it;
+:meth:`PolicyEngine.explain` also lists every check on the way.
 """
 
 from __future__ import annotations
@@ -26,7 +27,13 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from mcp_gateway.policy.arguments import MISSING, check_argument
-from mcp_gateway.policy.models import QUALIFIED_TOOL_NAME, Decision, PolicyConfig, ToolRule
+from mcp_gateway.policy.models import (
+    QUALIFIED_TOOL_NAME,
+    ArgumentConstraint,
+    Decision,
+    PolicyConfig,
+    ToolRule,
+)
 from mcp_gateway.policy.paths import check_path
 from mcp_gateway.policy.ratelimit import RateLimiter
 from mcp_gateway.policy.sql import check_sql
@@ -56,6 +63,29 @@ class PolicyDecision:
         return self.decision == "deny"
 
 
+@dataclass(frozen=True)
+class Step:
+    """One check that :meth:`PolicyEngine.explain` saw run."""
+
+    check: str
+    passed: bool
+    detail: str
+    """Why it failed, or what it confirmed."""
+
+
+@dataclass(frozen=True)
+class Explanation:
+    tool: str
+    decision: PolicyDecision
+    match: str
+    """How the rule was found: exact, server wildcard, or none (default deny)."""
+    rule: ToolRule | None
+    steps: tuple[Step, ...]
+    """The checks that ran, in order. For a constraint denial, the last one failed."""
+    not_reached: tuple[str, ...]
+    """Checks on the rule that never ran because an earlier one denied."""
+
+
 class PolicyEngine:
     """Evaluates calls against one immutable :class:`PolicyConfig`."""
 
@@ -72,12 +102,39 @@ class PolicyEngine:
 
     def rule_for(self, tool: str) -> ToolRule | None:
         """The rule for ``tool``, or None. A malformed name never matches (not even ``x.*``)."""
-        if not isinstance(cast("object", tool), str) or not QUALIFIED_TOOL_NAME.fullmatch(tool):
+        if not _well_formed(tool):
             return None
         if tool in self._exact:
             return self._exact[tool]
         server, sep, _ = tool.partition(".")
         return self._wildcard.get(server) if sep else None
+
+    def static_denial(self, tool: str, input_schema: Mapping[str, Any] | None = None) -> str | None:
+        """Why *every* call to ``tool`` is denied, whatever its arguments; ``None`` if
+        some call could pass.
+
+        Used by ``search_tools`` to hide tools the agent could never use. Besides a
+        missing rule and a ``deny`` rule, it catches a rule that needs an argument
+        (``required``, the SQL argument, a path argument) which the tool's own input
+        schema cannot carry: a closed object schema (``additionalProperties: false``)
+        without that property, or a property whose type can never be the string
+        a SQL or path check needs. Anything it cannot read for certain (``$ref``,
+        combinators, pattern properties) counts as "could pass".
+        """
+        rule = self.rule_for(tool)
+        if rule is None:
+            return f"no policy rule allows {tool!r} (default deny)"
+        if rule.decision == "deny":
+            return rule.reason or f"{tool!r} is denied by policy"
+        if not isinstance(input_schema, Mapping):
+            return None
+        strings = [p.argument for p in rule.paths] + ([rule.sql.argument] if rule.sql else [])
+        needed = [n for n, c in rule.arguments.items() if c.required] + strings
+        for name in needed:
+            problem = _cannot_carry(input_schema, name, needs_string=name in strings)
+            if problem:
+                return f"the policy needs argument {name!r}, but {problem}"
+        return None
 
     def evaluate(
         self,
@@ -93,8 +150,51 @@ class PolicyEngine:
         an earlier round (the retry of an approved call), so it is neither
         checked nor counted again.
         """
+        return self._safe_evaluate(tool, arguments, session, count, None)
+
+    def explain(
+        self, tool: str, arguments: Mapping[str, Any], *, session: str = "default"
+    ) -> Explanation:
+        """:meth:`evaluate`, plus every check it made on the way (``policy explain``).
+
+        It runs the very same code as :meth:`evaluate`, so an explanation can
+        never disagree with the gateway. The call counts against this engine's
+        rate limiter: explain on a throwaway engine to leave no trace.
+        """
+        steps: list[Step] = []
+        decision = self._safe_evaluate(tool, arguments, session, True, steps)
+        rule = self.rule_for(tool)
+        ran = {s.check for s in steps}
+        return Explanation(
+            tool=tool,
+            decision=decision,
+            match=self._match_kind(tool, rule),
+            rule=rule,
+            steps=tuple(steps),
+            not_reached=tuple(c for c in constraint_checks(rule) if c not in ran) if rule else (),
+        )
+
+    @staticmethod
+    def _match_kind(tool: str, rule: ToolRule | None) -> str:
+        if rule is None:
+            if not _well_formed(tool):
+                return "malformed tool name (expected <server>.<tool>), so no rule can match"
+            server = tool.partition(".")[0]
+            return f"no rule for {tool!r} and no {server}.* wildcard, so the default applies"
+        if rule.is_wildcard:
+            return f"server wildcard {rule.tool!r} (there is no exact rule for {tool!r})"
+        return f"exact rule {rule.tool!r}"
+
+    def _safe_evaluate(
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        session: str,
+        count: bool,
+        trace: list[Step] | None,
+    ) -> PolicyDecision:
         try:
-            return self._evaluate(tool, arguments, session, count)
+            return self._evaluate(tool, arguments, session, count, trace)
         except Exception:
             log.exception("policy evaluation failed for %s; denying", tool)
             return PolicyDecision(
@@ -102,13 +202,22 @@ class PolicyEngine:
             )
 
     def _evaluate(
-        self, tool: str, arguments: Mapping[str, Any], session: str, count: bool
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        session: str,
+        count: bool,
+        trace: list[Step] | None,
     ) -> PolicyDecision:
         rule = self.rule_for(tool)
         if rule is None:
             return PolicyDecision(
                 "deny", DEFAULT_RULE, None, f"no policy rule allows {tool!r} (default deny)"
             )
+
+        def note(check: str, problem: str | None, confirmed: str) -> None:
+            if trace is not None:
+                trace.append(Step(check, problem is None, problem or confirmed))
 
         def deny(check: str, why: str) -> PolicyDecision:
             return PolicyDecision("deny", rule.tool, check, why)
@@ -119,7 +228,14 @@ class PolicyEngine:
             return deny("arguments", "arguments must be an object")
 
         for name, constraint in rule.arguments.items():
-            problem = check_argument(name, constraint, arguments.get(name, MISSING))
+            value = arguments.get(name, MISSING)
+            problem = check_argument(name, constraint, value)
+            confirmed = (
+                f"{name!r} not given (optional)"
+                if value is MISSING
+                else describe_argument(name, constraint)
+            )
+            note(f"arguments.{name}", problem, confirmed)
             if problem:
                 return deny(f"arguments.{name}", problem)
 
@@ -129,6 +245,8 @@ class PolicyEngine:
                 if rule.sql.argument in arguments
                 else f"argument {rule.sql.argument!r} (SQL) is required"
             )
+            kinds = "/".join(s.upper() for s in rule.sql.allowed_statements)
+            note("sql", problem, f"{rule.sql.argument!r} is a single {kinds} statement")
             if problem:
                 return deny("sql", problem)
 
@@ -138,20 +256,80 @@ class PolicyEngine:
                 if path_rule.argument in arguments
                 else f"argument {path_rule.argument!r} (path) is required"
             )
+            dirs = ", ".join(str(d) for d in path_rule.allowed_dirs)
+            note(f"paths[{i}]", problem, f"{path_rule.argument!r} is inside {dirs}")
             if problem:
                 return deny(f"paths[{i}]", problem)
 
         if rule.rate_limit is not None:
             limit = rule.rate_limit
             key = rule.tool if limit.scope == "tool" else f"{rule.tool}\x00{session}"
+            per = "per session " if limit.scope == "session" else ""
+            budget = f"{limit.max_calls} calls {per}per {limit.per_seconds:g}s"
             if not self._limiter.try_acquire(key, limit.max_calls, limit.per_seconds, record=count):
-                per = "per session " if limit.scope == "session" else ""
-                return deny(
-                    "rate_limit",
-                    f"rate limit exceeded: {limit.max_calls} calls {per}per {limit.per_seconds:g}s",
-                )
+                note("rate_limit", f"rate limit exceeded: {budget}", "")
+                return deny("rate_limit", f"rate limit exceeded: {budget}")
+            note("rate_limit", None, f"within {budget}")
 
         reason = rule.reason or (
             "allowed by policy" if rule.decision == "allow" else "needs human approval"
         )
         return PolicyDecision(rule.decision, rule.tool, "decision", reason)
+
+
+_UNREADABLE_KEYWORDS = ("$ref", "$dynamicRef", "allOf", "anyOf", "oneOf", "not", "if")
+
+
+def _cannot_carry(schema: Mapping[str, Any], name: str, *, needs_string: bool) -> str | None:
+    """Why no object valid against ``schema`` can hold argument ``name`` (as a string,
+    if ``needs_string``), or ``None`` when it might."""
+    if any(k in schema for k in _UNREADABLE_KEYWORDS) or "patternProperties" in schema:
+        return None
+    properties = schema.get("properties")
+    properties = properties if isinstance(properties, Mapping) else {}
+    spec = properties.get(name)
+    if spec is None:
+        closed = schema.get("additionalProperties") is False
+        return "the tool's input schema does not allow it" if closed else None
+    if not needs_string or not isinstance(spec, Mapping):
+        return None
+    if any(k in spec for k in _UNREADABLE_KEYWORDS):
+        return None
+    kind = spec.get("type")
+    kinds = {kind} if isinstance(kind, str) else set(kind) if isinstance(kind, list) else None
+    if kinds is not None and "string" not in kinds:
+        return f"the tool's input schema makes it {'/'.join(sorted(map(str, kinds)))}, not a string"
+    return None
+
+
+def _well_formed(tool: object) -> bool:
+    return isinstance(tool, str) and QUALIFIED_TOOL_NAME.fullmatch(tool) is not None
+
+
+def constraint_checks(rule: ToolRule) -> list[str]:
+    """The checks a rule makes, in evaluation order, named as in ``PolicyDecision.check``."""
+    if rule.decision == "deny":
+        return []
+    checks = [f"arguments.{name}" for name in rule.arguments]
+    if rule.sql is not None:
+        checks.append("sql")
+    checks += [f"paths[{i}]" for i in range(len(rule.paths))]
+    if rule.rate_limit is not None:
+        checks.append("rate_limit")
+    return checks
+
+
+def describe_argument(name: str, c: ArgumentConstraint) -> str:
+    """What an argument constraint confirmed, in words."""
+    parts = ["present"] if c.required else []
+    if c.max_length is not None:
+        parts.append(f"at most {c.max_length} characters")
+    if c.pattern is not None:
+        parts.append(f"matches {c.pattern!r}")
+    if c.allowed_values is not None:
+        parts.append(f"one of {c.allowed_values!r}")
+    if c.minimum is not None:
+        parts.append(f">= {c.minimum:g}")
+    if c.maximum is not None:
+        parts.append(f"<= {c.maximum:g}")
+    return f"{name!r}: " + ", ".join(parts)
