@@ -9,3 +9,4 @@
 | [threat-model.md](threat-model.md) | assets, trust boundaries, attackers, threats with mitigations and tests, out of scope |
 | [limitations.md](limitations.md) | an honest list of what the gateway does not do |
 | [search-eval.md](search-eval.md) | generated: tool-search accuracy, latency and memory for bge-small vs bge-base |
+| [roadmap.md](roadmap.md) | the phase-by-phase build plan, with what is done and what is left |

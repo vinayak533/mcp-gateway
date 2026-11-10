@@ -1,5 +1,9 @@
 # MCP Security Gateway
 
+[![CI](https://github.com/vinayak533/mcp-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayak533/mcp-gateway/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 A local MCP gateway that sits between an AI agent and your MCP servers.
 
 - **Tool search.** The agent sees two tools instead of hundreds. `search_tools`
@@ -25,7 +29,7 @@ flowchart LR
     G --> D4["...any MCP server"]
 ```
 
-> **Status: 0.1.0, alpha.** Phases 0 to 14 of [implementation.md](implementation.md)
+> **Status: 0.1.0, alpha.** Phases 0 to 14 of [the roadmap](docs/roadmap.md)
 > are built and tested (338 tests; 95.6% top-3 search accuracy on the eval set).
 > What it does **not** protect against is in [docs/limitations.md](docs/limitations.md).
 > It is one security layer: keep least privilege on the servers behind it too.
@@ -35,7 +39,7 @@ flowchart LR
 Requires Python 3.11+, Node 18+ (for the MCP Inspector), and git.
 
 ```bash
-git clone <this repository> mcp-gateway && cd mcp-gateway
+git clone https://github.com/vinayak533/mcp-gateway.git && cd mcp-gateway
 make setup          # Windows: .\make.ps1 setup
 ```
 
@@ -122,6 +126,29 @@ reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
 | Docker image | `make docker` | `.\make.ps1 docker` |
 | Re-lock dependencies | `make lock` | `.\make.ps1 lock` |
 
+## Project layout
+
+```text
+mcp-gateway/
+├── src/mcp_gateway/        # the gateway package
+│   ├── server.py           #   MCP server: search_tools / call_tool
+│   ├── downstream.py       #   connections to downstream MCP servers
+│   ├── index.py            #   semantic tool search (FastEmbed + BGE)
+│   ├── policy/             #   default-deny firewall: SQL, paths, args, rate limits
+│   ├── approval.py         #   human-in-the-loop approvals (+ approval_web.py)
+│   ├── audit.py            #   JSON audit log with secret redaction
+│   ├── sanitize.py         #   result size limits and injection flags
+│   └── config.py           #   typed configuration (pydantic)
+├── config/                 # default gateway.yaml and policies.yaml
+├── examples/               # example downstream servers and client configs
+├── tests/                  # unit, integration and end-to-end tests
+├── evals/                  # search-accuracy and agent-flow evaluations
+├── scripts/                # model download and venv helpers
+├── docs/                   # architecture, configuration, policies, threat model
+├── Makefile / make.ps1     # task runners (Linux/macOS / Windows)
+└── Dockerfile
+```
+
 ## Docs
 
 | | |
@@ -133,6 +160,11 @@ reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
 | [threat-model.md](docs/threat-model.md) | what is protected, from whom, and how |
 | [limitations.md](docs/limitations.md) | what it does not do |
 | [search-eval.md](docs/search-eval.md) | search accuracy, latency, memory |
+| [roadmap.md](docs/roadmap.md) | the phase-by-phase build plan and its exit checks |
+
+## Contributing and license
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports:
 [SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+
+Released under the [MIT License](LICENSE).

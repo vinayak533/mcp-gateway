@@ -11,3 +11,11 @@ build
 .ruff_cache
 .env
 *.log
+media
+*.mp4
+*.mov
+*.webm
+*.gif
+STUDY_NOTES.md
+.coverage
+htmlcov
