@@ -10,6 +10,9 @@ node_modules/
 *.log
 logs/
 
+# Rendered demo media (large binaries; share them, don't version them)
+media/
+
 # Python build / tool artefacts
 __pycache__/
 *.py[cod]
