@@ -50,7 +50,11 @@ log = logging.getLogger(__name__)
 
 MAX_SHOWN_CHARS = 4000
 APPROVAL_KEY = "mcp-gateway/approval"
-OutcomeDetail = Literal["approved", "rejected", "timeout", "unavailable", "error", "expired"]
+OutcomeDetail = Literal[
+    "approved", "rejected", "timeout", "unavailable", "error", "expired", "stale"
+]
+"""``stale``: approved, but the tool's definition or the policy changed while the
+person was deciding, so the approval no longer covers what would run."""
 
 
 # --------------------------------------------------------------------------- #
@@ -72,6 +76,9 @@ class ApprovalRequest:
     reason: str
     correlation_id: str
     id: str = field(default_factory=lambda: secrets.token_hex(4))
+    definition: str | None = None
+    """Fingerprint of the tool's definition when the person was asked. An approval
+    only covers that definition: if the tool changes while they decide, it is void."""
 
     @property
     def fingerprint(self) -> str:
@@ -287,10 +294,18 @@ class _Pending:
 class ElicitationApprovals:
     """Bookkeeping for multi-round-trip approvals (2026-07-28).
 
-    The first round stores the request under a random id and returns it as the
-    ``request_state``; the retry must carry that id, come from the same
-    session, have the *same* tool and arguments (by fingerprint), and arrive
-    before the deadline. Each id is single use.
+    The first round stores the request under a random id (192 bits) and returns
+    it as the ``request_state``. The retry must carry that id, and
+
+    * **expiry**: arrive before the deadline (``approval.timeout_seconds``);
+    * **session binding**: come from the same session;
+    * **call binding**: have the *same* tool and arguments (by fingerprint) and
+      the same tool definition the person was shown;
+    * **single use**: :meth:`resume` consumes the id whatever the outcome, so it
+      can never be redeemed twice, not even after a mismatch.
+
+    The policy is re-evaluated on the retry by the gateway (the person's answer
+    only matters if the policy still asks for one).
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
@@ -313,6 +328,21 @@ class ElicitationApprovals:
             request_state=state,
         )
 
+    def is_pending(
+        self, state: str, *, tool: str, arguments: Mapping[str, Any], session: str
+    ) -> bool:
+        """Whether ``state`` is an approval this gateway issued for exactly this call.
+
+        Does not consume the state. A client can put anything in ``request_state``,
+        so nothing may be granted for its mere presence.
+        """
+        pending = self._pending.get(state)
+        return (
+            pending is not None
+            and pending.session == session
+            and pending.request.fingerprint == fingerprint(tool, arguments)
+        )
+
     def resume(
         self,
         state: str,
@@ -321,7 +351,9 @@ class ElicitationApprovals:
         tool: str,
         arguments: Mapping[str, Any],
         session: str,
+        definition: str | None = None,
     ) -> tuple[ApprovalOutcome, ApprovalRequest | None]:
+        """Consume ``state`` and decide. ``definition`` is the tool's fingerprint now."""
         pending = self._pending.pop(state, None)
         if pending is None:
             return ApprovalOutcome.deny("elicitation", "expired"), None
@@ -331,6 +363,9 @@ class ElicitationApprovals:
             return ApprovalOutcome.deny("elicitation", "rejected"), req
         if self._clock() > pending.deadline:
             return ApprovalOutcome.deny("elicitation", "timeout"), req
+        if req.definition != definition:
+            log.warning("approval %s: the tool changed while waiting; denying", req.id)
+            return ApprovalOutcome.deny("elicitation", "stale"), req
         answer = (responses or {}).get(APPROVAL_KEY)
         approved = elicitation_approved(answer)
         return ApprovalOutcome(approved, "elicitation", "approved" if approved else "rejected"), req

@@ -1,7 +1,9 @@
-"""Download embedding models into the project-local cache (``make models``).
+"""Download embedding models into the model cache (``make models``).
 
-The gateway itself never downloads at runtime (``search.allow_download`` is
-off by default), so run this once after cloning, or in the Docker build.
+An installed gateway downloads its model in the background on first start
+(``search.allow_download``, on by default) and matches keywords until then.
+A checkout's config turns that off, so run this once after cloning; it is the
+same as ``veto-mcp models download`` for several models at once.
 
 Usage: python scripts/download_models.py [MODEL ...]   (default: the configured model)
 """

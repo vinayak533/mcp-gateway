@@ -30,7 +30,9 @@ class RateLimiter:
     ) -> bool:
         """Record a call for ``key`` and return True, or return False if over the limit.
 
-        ``record=False`` only checks: it never uses up budget.
+        ``record=False`` skips the limit: it always returns True and uses up no
+        budget. It is for a call that was already counted once (the second
+        round of an approved call), not a dry-run check.
         """
         now = self._clock()
         with self._lock:

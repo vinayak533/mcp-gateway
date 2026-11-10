@@ -6,6 +6,8 @@
 # The embedding model is downloaded at build time, so the container never
 # reaches the network at runtime. It runs as a non-root user. Mount your own
 # config/ (gateway.yaml + policies.yaml) and a writable logs/ for the audit log.
+# The gateway never reads a config from its working directory, so the image
+# names it with MCP_GATEWAY_CONFIG (policies.yaml next to it is found).
 #
 # Note: stdio downstream servers run *inside* this container, so their
 # commands must exist in the image (the example servers do).
@@ -27,7 +29,8 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \
     FASTEMBED_CACHE_PATH=/opt/models \
-    HF_HUB_OFFLINE=1
+    HF_HUB_OFFLINE=1 \
+    MCP_GATEWAY_CONFIG=/app/config/gateway.yaml
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin gateway
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build --chown=root:root /opt/models /opt/models
@@ -36,4 +39,4 @@ COPY --chown=root:root config ./config
 COPY --chown=root:root examples ./examples
 RUN mkdir -p logs .cache/examples && chown gateway:gateway logs .cache/examples
 USER gateway
-ENTRYPOINT ["mcp-gateway"]
+ENTRYPOINT ["veto-mcp"]

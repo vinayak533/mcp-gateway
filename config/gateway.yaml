@@ -75,12 +75,19 @@ search:
   min_score: 0.45                  # below this: "no good match" instead of junk
   default_limit: 5
   max_limit: 10
-  allow_download: false            # never reach the network at runtime; run `make models`
+  allow_download: false            # a checkout fetches models with `make models`. The
+                                   # default is true: download in the background and
+                                   # match keywords until the model is there.
 
 # How often policies.yaml is checked for edits (0 disables hot reload). An
 # invalid edit is rejected and the previous policy stays in force.
+#
+# mode: enforce (the policy decides), audit-only (every call is forwarded and
+# the verdict it would have had is only logged), or dry-run (nothing is
+# forwarded; the agent is told the verdict). See docs/policies.md, "Modes".
 policy:
   reload_seconds: 2
+  mode: enforce
 
 # Human approval for `decision: require_approval` rules. Methods are tried in
 # order; the first one available for the call is used; none available = deny.
@@ -106,6 +113,12 @@ limits:
   max_result_bytes: 1048576        # larger results are truncated
   max_description_chars: 2000      # downstream tool descriptions are cut to this
   max_query_chars: 1000
+
+# What happens to every tool result before the agent sees it. A rule in
+# policies.yaml can override these per tool (result: {redact, injection, max_bytes}).
+results:
+  redact: []                       # secrets and/or pii, e.g. [secrets, pii]
+  injection: flag                  # flag (warn), strip (drop those lines), block (withhold)
 
 security:
   # Remember each tool's definition at first sight; if a server changes it

@@ -1,7 +1,19 @@
-"""Entry point: ``python -m mcp_gateway`` / ``mcp-gateway``.
+"""Entry point: ``veto-mcp`` / ``python -m mcp_gateway``.
 
-stdout is reserved for MCP protocol messages, so every message here, including
-configuration errors, goes to stderr.
+With no command it serves MCP (what an MCP client runs). The commands are for
+a person at a terminal::
+
+    veto-mcp init       import servers from your MCP clients, write a starter policy
+    veto-mcp install    add the gateway to one client's config (--print: just show it)
+    veto-mcp undo       put back the client config files init/install changed
+    veto-mcp doctor     check the setup, each server, and ways around the gateway
+    veto-mcp migrate    bring gateway.yaml / policies.yaml to the current schema
+    veto-mcp models     download the search model, or show whether it is there
+    veto-mcp policy     test, explain and suggest policies; built-in templates
+
+When serving, stdout is reserved for MCP protocol messages, so every message,
+including configuration errors, goes to stderr. The commands write their
+reports to stdout.
 """
 
 from __future__ import annotations
@@ -10,6 +22,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import anyio
 
@@ -30,30 +43,55 @@ EXIT_UNHEALTHY = 1
 EXIT_CONFIG = 2
 EXIT_STARTUP = 3
 
+CLIENT_IDS = (
+    "claude-desktop",
+    "claude-code",
+    "cursor",
+    "vscode",
+    "windsurf",
+    "zed",
+    "cline",
+)
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="mcp-gateway",
-        description=(
-            "Local MCP security gateway: semantic tool search, a default-deny policy "
-            "firewall, human approvals and an audit log. With no mode flag it serves MCP "
-            "(stdio by default, or Streamable HTTP per gateway.yaml's serve: section)."
-        ),
-    )
-    parser.add_argument("--version", action="version", version=f"mcp-gateway {__version__}")
+
+def _config_options(parser: argparse.ArgumentParser, *, sub: bool = False) -> None:
+    # On subcommands, SUPPRESS keeps an option given before the command
+    # (`veto-mcp --config x doctor`) from being reset to None by the subparser.
+    default = argparse.SUPPRESS if sub else None
     parser.add_argument(
         "--config",
         "--gateway-config",
         type=Path,
+        default=default,
         help="gateway.yaml (env: MCP_GATEWAY_CONFIG)",
     )
-    parser.add_argument("--policies", type=Path, help="policies.yaml (env: MCP_GATEWAY_POLICIES)")
+    parser.add_argument(
+        "--policies",
+        type=Path,
+        default=default,
+        help="policies.yaml (env: MCP_GATEWAY_POLICIES)",
+    )
     parser.add_argument(
         "--log-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         type=str.upper,
+        default=default,
         help="env: MCP_GATEWAY_LOG_LEVEL (default INFO)",
     )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="veto-mcp",
+        description=(
+            "Local MCP security gateway: semantic tool search, a default-deny policy "
+            "firewall, human approvals and an audit log. With no command it serves MCP "
+            "(stdio by default, or Streamable HTTP per gateway.yaml's serve: section)."
+        ),
+        epilog="Start here: `veto-mcp init`, then `veto-mcp doctor`.",
+    )
+    parser.add_argument("--version", action="version", version=f"veto-mcp {__version__}")
+    _config_options(parser)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="validate the configuration and exit")
     mode.add_argument(
@@ -61,7 +99,213 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="connect to every downstream server, log its tools, and exit",
     )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    serve = commands.add_parser("serve", help="serve MCP (the default with no command)")
+    _config_options(serve, sub=True)
+
+    init = commands.add_parser(
+        "init",
+        help="import servers from your MCP clients and write gateway.yaml + a starter policy",
+        description=(
+            "Finds the MCP configs of Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, "
+            "Zed and Cline; imports their servers into gateway.yaml; writes a policy in which "
+            "every server needs approval; and offers to make the gateway the only MCP server "
+            "in each of those clients (backed up; `veto-mcp undo` restores them)."
+        ),
+    )
+    init.add_argument("-y", "--yes", action="store_true", help="answer yes to every question")
+    init.add_argument(
+        "--config-dir", type=Path, help="where to write the files (default: your config folder)"
+    )
+    init.add_argument(
+        "--single-file", action="store_true", help="put the policy inside gateway.yaml"
+    )
+    init.add_argument(
+        "--client",
+        action="append",
+        choices=CLIENT_IDS,
+        dest="clients",
+        help="only look at this client (repeatable)",
+    )
+    init.add_argument("--no-rewrite", action="store_true", help="do not change any client config")
+    init.add_argument(
+        "--discover",
+        action="store_true",
+        help="start each server once to list its tools in the starter policy",
+    )
+    init.add_argument("--force", action="store_true", help="replace existing files (kept as .bak)")
+    init.add_argument(
+        "--template",
+        action="append",
+        dest="templates",
+        metavar="NAME[=SERVER]",
+        help=(
+            "start a server from a built-in policy template instead of require_approval "
+            f"(repeatable; {', '.join(_template_names())}). Without =SERVER, the server "
+            "that runs that template's package is picked"
+        ),
+    )
+    init.add_argument(
+        "--project",
+        type=Path,
+        help="the project folder path-scoped templates allow (default: the current folder)",
+    )
+
+    install = commands.add_parser("install", help="add the gateway to one MCP client's config")
+    install.add_argument("--client", required=True, choices=CLIENT_IDS)
+    install.add_argument(
+        "--scope",
+        choices=["user", "project"],
+        help="user-wide or this project's config (default: user; project for claude-code)",
+    )
+    install.add_argument(
+        "--print", dest="print_only", action="store_true", help="only print the snippet"
+    )
+    install.add_argument(
+        "--only",
+        action="store_true",
+        help="make the gateway the only MCP server in that file (others are backed up)",
+    )
+    _config_options(install, sub=True)
+
+    undo = commands.add_parser("undo", help="restore client configs changed by init/install")
+    undo.add_argument("--list", action="store_true", help="show recorded changes")
+
+    doctor = commands.add_parser(
+        "doctor", help="check the setup, each server, and ways around the gateway"
+    )
+    doctor.add_argument("--json", action="store_true", help="machine-readable output")
+    doctor.add_argument(
+        "--no-servers", action="store_true", help="do not start the downstream servers"
+    )
+    doctor.add_argument("--no-model", action="store_true", help="do not load the search model")
+    doctor.add_argument(
+        "--timeout", type=float, default=20.0, help="seconds each server gets to start"
+    )
+    _config_options(doctor, sub=True)
+
+    migrate = commands.add_parser(
+        "migrate", help="update gateway.yaml / policies.yaml to the current schema version"
+    )
+    migrate.add_argument("--dry-run", action="store_true", help="show what would change")
+    _config_options(migrate, sub=True)
+
+    models = commands.add_parser("models", help="the semantic search model")
+    models.add_argument("action", choices=["download", "status"])
+    _config_options(models, sub=True)
+
+    audit = commands.add_parser("audit", help="check the audit log's hash chain")
+    audit_sub = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
+    verify = audit_sub.add_parser(
+        "verify",
+        help="check that no entry was changed, removed or inserted",
+        description=(
+            "Walks the audit log from the oldest rotated file to the current one and checks "
+            "each entry's link to the one before it. Exit status 0 if the chain is intact, "
+            "1 if not. A plain chain cannot show that the newest entries were cut off or "
+            "that the whole log was rewritten; see docs/threat-model.md."
+        ),
+    )
+    verify.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    verify.add_argument("--json", action="store_true", help="machine-readable output")
+    _config_options(verify, sub=True)
+
+    _policy_parser(commands)
     return parser
+
+
+def _template_names() -> list[str]:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    return templates.names()
+
+
+def _policy_parser(commands: Any) -> None:
+    policy = commands.add_parser(
+        "policy",
+        help="test, explain and draft policies; built-in templates",
+        description=(
+            "Work on a policy without running the gateway. Each command reads the policy "
+            "the gateway would use (or --policies FILE)."
+        ),
+    )
+    _config_options(policy, sub=True)
+    sub = policy.add_subparsers(dest="policy_command", metavar="ACTION", required=True)
+
+    test = sub.add_parser(
+        "test",
+        help="run sample calls from a file and check each gets the expected verdict",
+        description=(
+            "FILE lists sample calls (tool, arguments) and the verdict each must get "
+            "(expect: allow | deny | require_approval; optional rule: and check:). "
+            "Exit status 0 if all pass, 1 if any fails. See docs/policies.md."
+        ),
+    )
+    test.add_argument("file", type=Path)
+    test.add_argument("-v", "--verbose", action="store_true", help="also list passing cases")
+    _config_options(test, sub=True)
+
+    explain = sub.add_parser(
+        "explain",
+        help="show which rule and check decide one call, and why",
+        description=(
+            'ARGS is one JSON object (\'{"path": "a.txt"}\') or key=value pairs '
+            "(path=a.txt limit=5; values are read as JSON when they parse)."
+        ),
+    )
+    explain.add_argument("tool", help="<server>.<tool>")
+    explain.add_argument("args", nargs="*", metavar="ARGS")
+    explain.add_argument("--session", default="default", help=argparse.SUPPRESS)
+    _config_options(explain, sub=True)
+
+    suggest = sub.add_parser(
+        "suggest",
+        help="draft an allowlist from the calls in the audit log, flagging risky tools",
+        description=(
+            "Reads the audit log (rotated files included) and writes a draft policy with one "
+            "rule per tool that was called. Risky tools (shell, SQL writes, paths outside the "
+            "project, deleting or sending) are set to require_approval and marked # REVIEW. "
+            "Tip: run the gateway with policy.mode: audit-only for a while first."
+        ),
+    )
+    suggest.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    suggest.add_argument(
+        "--project", type=Path, help="the project folder (default: the current folder)"
+    )
+    suggest.add_argument(
+        "--min-calls", type=int, default=1, help="leave out tools called fewer times"
+    )
+    suggest.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
+    suggest.add_argument("--force", action="store_true", help="overwrite --output")
+    _config_options(suggest, sub=True)
+
+    tmpl = sub.add_parser(
+        "templates",
+        help="list the built-in templates, or print one",
+        description="With NAME, prints that template as a policies.yaml (or its sample tests).",
+    )
+    tmpl.add_argument("name", nargs="?")
+    tmpl.add_argument("--server", help="the server name in gateway.yaml (default: NAME)")
+    tmpl.add_argument(
+        "--project", type=Path, help="the project folder (default: the current folder)"
+    )
+    tmpl.add_argument(
+        "--tests", action="store_true", help="print the template's sample calls (a test file)"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Serving
+# --------------------------------------------------------------------------- #
+def _load(args: argparse.Namespace) -> LoadedConfig:
+    settings = load_runtime_settings(
+        config=getattr(args, "config", None),
+        policies=getattr(args, "policies", None),
+        log_level=getattr(args, "log_level", None),
+    )
+    configure_logging(settings.log_level)
+    return load_config(settings)
 
 
 async def _list_tools(loaded: LoadedConfig) -> int:
@@ -84,50 +328,448 @@ async def _list_tools(loaded: LoadedConfig) -> int:
     return EXIT_OK if healthy else EXIT_UNHEALTHY
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    try:
-        settings = load_runtime_settings(
-            config=args.config, policies=args.policies, log_level=args.log_level
+def _describe_sources(loaded: LoadedConfig) -> None:
+    where = loaded.settings
+    if where.config is None:
+        log.info(
+            "no gateway.yaml found: running with no downstream servers. Run `veto-mcp init` "
+            "to import the servers your MCP clients use."
         )
-        configure_logging(settings.log_level)
-        loaded = load_config(settings)
+    if loaded.policy_source == "none" and loaded.gateway.servers:
+        log.warning(
+            "no policy file: every tool call needs a person's approval. Write "
+            "policies.yaml next to %s to allow the tools you trust.",
+            where.config,
+        )
+
+
+def _serve_main(args: argparse.Namespace) -> int:
+    try:
+        loaded = _load(args)
     except ConfigError as exc:
         # A readable report and a non-zero exit, never a traceback.
-        sys.stderr.write(f"mcp-gateway: {exc}\n")
+        sys.stderr.write(f"veto-mcp: {exc}\n")
         return EXIT_CONFIG
 
     install_secret_redaction(iter_secret_values(loaded.gateway))
     servers = loaded.gateway.enabled_servers
     log.info(
-        "mcp-gateway %s: config OK (%d of %d servers enabled, %d policy rules)",
+        "veto-mcp %s: config OK (%d of %d servers enabled, %d policy rules)",
         __version__,
         len(servers),
         len(loaded.gateway.servers),
         len(loaded.policies.rules),
     )
-    if args.check:
+    _describe_sources(loaded)
+    if getattr(args, "check", False):
         return EXIT_OK
-    if args.list_tools:
+    if getattr(args, "list_tools", False):
         return anyio.run(_list_tools, loaded)
     return _serve(loaded)
 
 
 def _serve(loaded: LoadedConfig) -> int:
-    from mcp_gateway.index import ModelUnavailableError  # noqa: PLC0415
     from mcp_gateway.server import run  # noqa: PLC0415
 
     try:
         anyio.run(run, loaded)
-    except ModelUnavailableError as exc:
-        sys.stderr.write(f"mcp-gateway: {exc}\n")
-        return EXIT_STARTUP
     except OSError as exc:
-        sys.stderr.write(f"mcp-gateway: startup failed: {exc}\n")
+        sys.stderr.write(f"veto-mcp: startup failed: {exc}\n")
         return EXIT_STARTUP
     except KeyboardInterrupt:
         pass
     return EXIT_OK
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+def _init_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import wizard  # noqa: PLC0415
+
+    console = wizard.Console(assume_yes=args.yes)
+    options = wizard.InitOptions(
+        config_dir=args.config_dir.resolve() if args.config_dir else None,
+        single_file=args.single_file,
+        only_clients=args.clients,
+        rewrite=not args.no_rewrite,
+        discover=args.discover,
+        force=args.force,
+        templates=args.templates or [],
+        project=args.project.resolve() if args.project else None,
+    )
+    try:
+        return wizard.init(console, options)
+    except wizard.NotInteractiveError as exc:
+        sys.stderr.write(f"veto-mcp init: {exc}\n")
+        return EXIT_CONFIG
+
+
+def _install_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import clients, wizard  # noqa: PLC0415
+
+    options = wizard.InstallOptions(
+        client=args.client,
+        scope=args.scope,
+        print_only=args.print_only,
+        only=args.only,
+        config_path=getattr(args, "config", None),
+    )
+    try:
+        return wizard.install(wizard.Console(), options)
+    except clients.ClientConfigError as exc:
+        sys.stderr.write(f"veto-mcp install: {exc} (nothing was changed)\n")
+        return EXIT_CONFIG
+
+
+def _undo_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import clients, wizard  # noqa: PLC0415
+
+    try:
+        return wizard.undo(wizard.Console(), list_only=args.list)
+    except (clients.ClientConfigError, OSError) as exc:
+        sys.stderr.write(f"veto-mcp undo: {exc}\n")
+        return EXIT_CONFIG
+
+
+def _doctor_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import doctor  # noqa: PLC0415
+
+    configure_logging(getattr(args, "log_level", None) or "CRITICAL")
+    try:
+        settings = load_runtime_settings(
+            config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+        )
+    except ConfigError as exc:
+        sys.stderr.write(f"veto-mcp doctor: {exc}\n")
+        return EXIT_CONFIG
+    checks = doctor.run(
+        settings, servers=not args.no_servers, model=not args.no_model, timeout=args.timeout
+    )
+    if args.json:
+        doctor.dump_json(checks, sys.stdout)
+    else:
+        doctor.render(checks, sys.stdout)
+    return EXIT_UNHEALTHY if any(c.status == "fail" for c in checks) else EXIT_OK
+
+
+def _migrate_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import migrate  # noqa: PLC0415
+    from mcp_gateway.config import POLICY_FILE, find_gateway_file  # noqa: PLC0415
+
+    try:
+        settings = load_runtime_settings(
+            config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+        )
+    except ConfigError as exc:
+        sys.stderr.write(f"veto-mcp migrate: {exc}\n")
+        return EXIT_CONFIG
+    gateway = settings.config or find_gateway_file()
+    targets = [p for p in (gateway, settings.policies) if p is not None]
+    if (
+        gateway is not None
+        and settings.policies is None
+        and (gateway.parent / POLICY_FILE).is_file()
+    ):
+        targets.append(gateway.parent / POLICY_FILE)
+    if not targets:
+        sys.stdout.write("Nothing to migrate: no gateway.yaml found (see `veto-mcp init`).\n")
+        return EXIT_OK
+    status = EXIT_OK
+    for path in targets:
+        try:
+            result = migrate.migrate_file(path, dry_run=args.dry_run)
+        except ConfigError as exc:
+            sys.stdout.write(f"{exc}\n")
+            status = EXIT_CONFIG
+            continue
+        if not result.changed:
+            sys.stdout.write(f"{path}: already version {result.after}\n")
+            continue
+        verb = "would change" if args.dry_run else "migrated"
+        sys.stdout.write(f"{path}: {verb} to version {result.after}\n")
+        for note in result.notes:
+            sys.stdout.write(f"  - {note}\n")
+        if result.backup is not None:
+            sys.stdout.write(f"  backup: {result.backup}\n")
+    return status
+
+
+def _models_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import model_cache  # noqa: PLC0415
+    from mcp_gateway.config import SearchSettings, model_cache_dir  # noqa: PLC0415
+    from mcp_gateway.index import ModelUnavailableError  # noqa: PLC0415
+
+    configure_logging("WARNING")
+    try:
+        search = _load(args).gateway.search
+    except ConfigError:
+        search = SearchSettings()
+    cache = model_cache_dir()
+    if args.action == "status":
+        cached = model_cache.is_cached(search.model, cache)
+        state = "downloaded" if cached else "not downloaded (search matches keywords)"
+        sys.stdout.write(f"{search.model}: {state}\ncache: {cache}\n")
+        return EXIT_OK if cached else EXIT_UNHEALTHY
+    tty = sys.stderr.isatty()
+
+    def show(text: str) -> None:
+        if tty:
+            sys.stderr.write(f"\rdownloading {search.model}: {text}   ")
+            sys.stderr.flush()
+
+    sys.stderr.write(f"downloading {search.model} to {cache} (once; it is cached)\n")
+    try:
+        embedder = model_cache.download_model(
+            search.model, cache, query_prefix=search.query_prefix, show=show
+        )
+    except ModelUnavailableError as exc:
+        sys.stderr.write(f"\nveto-mcp models: {exc}\n")
+        return EXIT_STARTUP
+    dims = embedder.embed_documents(["warm up"]).shape[1]
+    sys.stderr.write(f"\r{search.model} is ready ({dims} dimensions){' ' * 30}\n")
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- #
+# policy test / explain / suggest / templates
+# --------------------------------------------------------------------------- #
+def _policy_in_use(args: argparse.Namespace, named: Path | None = None) -> tuple[Any, str, Any]:
+    """(policy, where it came from, policy mode or None) for the policy commands.
+
+    A policy file named on the command line (or by a test file) is read on its
+    own, so it can be tested in CI without a gateway.yaml. Otherwise it is the
+    policy the gateway itself would load, cross-checked against gateway.yaml.
+    """
+    from mcp_gateway.config import (  # noqa: PLC0415
+        has_inline_policy,
+        load_inline_policy,
+        load_policy_config,
+    )
+
+    path = getattr(args, "policies", None) or named
+    if path is not None:
+        policy = load_inline_policy(path) if has_inline_policy(path) else load_policy_config(path)
+        return policy, str(path), None
+    loaded = load_config(
+        load_runtime_settings(
+            config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+        )
+    )
+    where = loaded.settings.policies
+    source = (
+        str(where)
+        if where is not None
+        else "the implicit policy (no policy file, so every server needs approval)"
+    )
+    return loaded.policies, source, loaded.gateway.policy.mode
+
+
+def _policy_test(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import testing  # noqa: PLC0415
+
+    cases = testing.load_cases(args.file)
+    policy, source, _ = _policy_in_use(args, cases.policy)
+    results = testing.run_cases(policy, cases.tests)
+    testing.render_results(results, sys.stdout, source=source, verbose=args.verbose)
+    return EXIT_OK if all(r.passed for r in results) else EXIT_UNHEALTHY
+
+
+def _policy_explain(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import PolicyEngine, testing  # noqa: PLC0415
+
+    try:
+        arguments = testing.parse_arguments(args.args)
+    except ValueError as exc:
+        sys.stderr.write(f"veto-mcp policy explain: {exc}\n")
+        return EXIT_CONFIG
+    policy, source, mode = _policy_in_use(args)
+    explanation = PolicyEngine(policy).explain(args.tool, arguments, session=args.session)
+    testing.render_explanation(explanation, arguments, sys.stdout, source=source, mode=mode)
+    return EXIT_OK
+
+
+def _policy_suggest(args: argparse.Namespace) -> int:
+    from mcp_gateway import audit  # noqa: PLC0415
+    from mcp_gateway.policy import suggest  # noqa: PLC0415
+
+    known: set[str] | None = None
+    audit_path = args.audit_log
+    try:
+        loaded = load_config(
+            load_runtime_settings(
+                config=getattr(args, "config", None), policies=getattr(args, "policies", None)
+            )
+        )
+        known = {s.name for s in loaded.gateway.servers}
+        audit_path = audit_path or loaded.gateway.audit.path
+    except ConfigError:
+        if audit_path is None:
+            raise
+    files = audit.audit_files(audit_path)
+    if not files:
+        sys.stderr.write(
+            f"veto-mcp policy suggest: no audit log at {audit_path}. Run the gateway for a "
+            "while first (policy.mode: audit-only lets every call through and logs it).\n"
+        )
+        return EXIT_UNHEALTHY
+    if args.output is not None and args.output.exists() and not args.force:
+        sys.stderr.write(
+            f"veto-mcp policy suggest: {args.output} exists (pass --force to overwrite)\n"
+        )
+        return EXIT_CONFIG
+    observations = suggest.observe(suggest.read_entries(files))
+    project = (args.project or Path.cwd()).resolve()
+    result = suggest.suggest(
+        observations,
+        project,
+        source=str(audit_path),
+        known_servers=known,
+        min_calls=max(1, args.min_calls),
+    )
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(result.text, encoding="utf-8", newline="\n")
+    else:
+        sys.stdout.write(result.text)
+    where = f" to {args.output}" if args.output is not None else ""
+    sys.stderr.write(
+        f"Drafted {result.tools} rule(s){where}; {result.flagged} flagged for review.\n"
+    )
+    if result.skipped:
+        sys.stderr.write(
+            f"Left out {len(result.skipped)} tool(s) of servers no longer in gateway.yaml: "
+            f"{', '.join(result.skipped[:5])}\n"
+        )
+    return EXIT_OK
+
+
+def _policy_templates(args: argparse.Namespace) -> int:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    if args.name is None:
+        for name in templates.names():
+            t = templates.TEMPLATES[name]
+            aliases = f" (also: {', '.join(t.aliases)})" if t.aliases else ""
+            sys.stdout.write(f"{name}{aliases}\n    {t.description}\n")
+        sys.stdout.write(
+            "\nUse one: `veto-mcp init --template NAME[=SERVER]`, or print it with "
+            "`veto-mcp policy templates NAME --server SERVER`.\n"
+        )
+        return EXIT_OK
+    template = templates.get(args.name)
+    if template is None:
+        sys.stderr.write(
+            f"veto-mcp policy templates: no template {args.name!r} "
+            f"(choose from {', '.join(templates.names())})\n"
+        )
+        return EXIT_CONFIG
+    server = args.server or template.name
+    project = (args.project or Path.cwd()).resolve()
+    if args.tests:
+        samples = template.render_samples(server, project)
+        sys.stdout.write(
+            f"# Sample calls for the {template.name} template: veto-mcp policy test <this file>\n"
+            "version: 1\ntests:\n" + "".join("  " + line for line in samples.splitlines(True))
+        )
+    else:
+        sys.stdout.write(templates.document(server, template, project))
+    return EXIT_OK
+
+
+POLICY_COMMANDS = {
+    "test": _policy_test,
+    "explain": _policy_explain,
+    "suggest": _policy_suggest,
+    "templates": _policy_templates,
+}
+
+
+def _policy_main(args: argparse.Namespace) -> int:
+    configure_logging(getattr(args, "log_level", None) or "WARNING")
+    try:
+        return POLICY_COMMANDS[args.policy_command](args)
+    except ConfigError as exc:
+        sys.stderr.write(f"veto-mcp policy {args.policy_command}: {exc}\n")
+        return EXIT_CONFIG
+
+
+def _audit_main(args: argparse.Namespace) -> int:
+    import json  # noqa: PLC0415
+
+    from mcp_gateway import audit  # noqa: PLC0415
+
+    configure_logging(getattr(args, "log_level", None) or "WARNING")
+    path = args.audit_log
+    if path is None:
+        try:
+            path = _load(args).gateway.audit.path
+        except ConfigError as exc:
+            sys.stderr.write(f"veto-mcp audit verify: {exc}\n")
+            return EXIT_CONFIG
+    report = audit.verify_chain(path)
+    if not report.files:
+        sys.stderr.write(f"veto-mcp audit verify: no audit log at {path}\n")
+        return EXIT_UNHEALTHY
+    if args.json:
+        json.dump(
+            {
+                "ok": report.ok,
+                "files": [str(f) for f in report.files],
+                "entries": report.entries,
+                "unchained": report.unchained,
+                "complete_history": report.complete_history,
+                "last_hash": report.last_hash,
+                "problems": report.problems,
+                "warnings": report.warnings,
+            },
+            sys.stdout,
+            indent=2,
+        )
+        sys.stdout.write("\n")
+        return EXIT_OK if report.ok else EXIT_UNHEALTHY
+    out = sys.stdout
+    out.write(f"{len(report.files)} file(s), {report.entries} entries, oldest first:\n")
+    for file in report.files:
+        out.write(f"  {file}\n")
+    if report.unchained:
+        out.write(f"{report.unchained} entries predate the hash chain and cannot be verified.\n")
+    if not report.complete_history and report.entries > report.unchained:
+        out.write("The oldest entries were rotated away; the chain is checked from there on.\n")
+    for warning in report.warnings:
+        out.write(f"warning: {warning}\n")
+    for problem in report.problems:
+        out.write(f"FAIL: {problem}\n")
+    if report.ok:
+        out.write(f"OK: the chain is intact. Last hash: {report.last_hash}\n")
+        out.write(
+            "(This cannot show that the newest entries were removed: keep the last hash "
+            "somewhere else to check that later.)\n"
+        )
+        return EXIT_OK
+    return EXIT_UNHEALTHY
+
+
+COMMANDS = {
+    None: _serve_main,
+    "audit": _audit_main,
+    "policy": _policy_main,
+    "serve": _serve_main,
+    "init": _init_main,
+    "install": _install_main,
+    "undo": _undo_main,
+    "doctor": _doctor_main,
+    "migrate": _migrate_main,
+    "models": _models_main,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command is not None and (args.check or args.list_tools):
+        sys.stderr.write("veto-mcp: --check and --list-tools only apply to serving\n")
+        return EXIT_CONFIG
+    return COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":

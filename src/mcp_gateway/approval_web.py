@@ -171,8 +171,11 @@ class WebApprover:
             self._waiting.pop(req.id, None)
 
     def decide(self, request_id: str, *, approve: bool) -> bool:
+        """Record a person's answer. Each request takes one answer, before its deadline."""
         waiting = self._waiting.get(request_id)
         if waiting is None or waiting.done.is_set():
+            return False
+        if anyio.current_time() > waiting.deadline:
             return False
         waiting.approved = approve
         waiting.done.set()

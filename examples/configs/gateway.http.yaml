@@ -1,7 +1,7 @@
 # The gateway over Streamable HTTP on localhost, with the web approval page.
 #
 #   export MCP_GATEWAY_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-#   mcp-gateway --config examples/configs/gateway.http.yaml --policies examples/configs/policies.readonly.yaml
+#   veto-mcp --config examples/configs/gateway.http.yaml --policies examples/configs/policies.readonly.yaml
 #
 # Clients connect to http://127.0.0.1:8080/mcp with "Authorization: Bearer $MCP_GATEWAY_TOKEN".
 version: 1

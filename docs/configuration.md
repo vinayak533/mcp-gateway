@@ -1,29 +1,86 @@
 # Configuration
 
-Two YAML files, both validated strictly at startup (unknown keys, wrong types
-and duplicate keys are errors, reported all at once with "did you mean"
+Two YAML documents, both validated strictly at startup (unknown keys, wrong
+types and duplicate keys are errors, reported all at once with "did you mean"
 hints). A bad file stops the gateway with a readable message, never a stack
-trace mid-run. Check them any time with `mcp-gateway --check`.
+trace mid-run. Check them any time with `veto-mcp --check`, or everything,
+servers included, with `veto-mcp doctor`. `veto-mcp init` writes both for you
+([setup.md](setup.md)).
 
-| File | What | Env variable | Default |
-| --- | --- | --- | --- |
-| `gateway.yaml` | servers and every gateway setting | `MCP_GATEWAY_CONFIG` | `<project>/config/gateway.yaml` |
-| `policies.yaml` | firewall rules ([policies.md](policies.md)) | `MCP_GATEWAY_POLICIES` | `<project>/config/policies.yaml` |
+| Document | What | Env variable / flag |
+| --- | --- | --- |
+| `gateway.yaml` | servers and every gateway setting; only `servers` is needed | `MCP_GATEWAY_CONFIG` / `--config` |
+| `policies.yaml` | firewall rules ([policies.md](policies.md)) | `MCP_GATEWAY_POLICIES` / `--policies` |
 
-`<project>` is the source checkout when running from one, otherwise the current
-directory (an installed wheel, the Docker image's `/app`). The CLI flags
-`--config` and `--policies` win over the environment.
+### Where they are found
+
+`gateway.yaml`: the path given (flag, then environment); else
+`config/gateway.yaml` when running from a source checkout; else your config
+folder (`%APPDATA%\mcp-gateway`, `~/Library/Application Support/mcp-gateway`,
+`$XDG_CONFIG_HOME/mcp-gateway`, or `$MCP_GATEWAY_HOME`); else none, and the
+gateway runs with built-in defaults and **no servers**.
+
+The policy: the path given; else a `policies:` section inside `gateway.yaml`
+(the single-file form); else `policies.yaml` next to `gateway.yaml`; else none.
+**With no policy, every call needs a person's approval**: the gateway uses one
+`<server>.*: require_approval` rule per server. Approvals fail closed (no way
+to ask, or no answer in time, is a denial), so this is still default-deny, just
+usable from the first minute. A policy both in a section and in a file is an
+error, never a merge.
+
+The current directory is never searched: MCP clients start servers inside
+your project, and a cloned repository must not be able to supply the commands
+the gateway runs or the policy it enforces.
+
+### Smallest config
+
+```yaml
+version: 1
+servers:
+  - name: notes
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+```
+
+### Single file
+
+```yaml
+version: 1
+servers:
+  - name: notes
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+policies:
+  rules:
+    - tool: notes.read_text_file
+      decision: allow
+    - tool: notes.*
+      decision: require_approval
+```
+
+The `policies:` section follows exactly the rules of `policies.yaml`: no
+`${VAR}` interpolation, no environment overrides, hot reload when the file
+changes (only the policy is re-read; server changes need a restart).
+
+### Versions
+
+Both documents carry `version: 1` (a missing `version` is read as 1). A file
+with another number is refused with what to do: `veto-mcp migrate` for an
+older one, "upgrade veto-mcp" for a newer one. `migrate` keeps comments and
+writes a `.bak-<time>` copy first ([setup.md](setup.md#migrate)).
 
 ## Process settings
 
 | Variable | Effect |
 | --- | --- |
 | `MCP_GATEWAY_LOG_LEVEL` (or `--log-level`) | `DEBUG`, `INFO` (default), `WARNING`, `ERROR`, `CRITICAL`. Logs go to stderr. |
-| `FASTEMBED_CACHE_PATH` | model cache (default `<project>/.cache/models`; relative paths resolve against `<project>`) |
+| `MCP_GATEWAY_HOME` | one folder for config, state (`state/`: audit log, client backups) and cache (`cache/`) |
+| `FASTEMBED_CACHE_PATH` | model cache (default: `.cache/models` in a checkout, else the user cache folder; see [setup.md](setup.md#where-files-live)) |
 | `MCP_GATEWAY__<KEY>__<KEY>` | override any `gateway.yaml` value, servers by name: `MCP_GATEWAY__SERVERS__WEATHER__ENABLED=false`, `MCP_GATEWAY__SEARCH__MIN_SCORE=0.5` |
 
-`policies.yaml` has **no** environment overrides on purpose, so an environment
-variable can never loosen the firewall.
+The policy has **no** environment overrides on purpose (in its own file or as
+a section of `gateway.yaml`), so an environment variable can never loosen the
+firewall.
 
 Strings in `gateway.yaml` may use `${VAR}` or `${VAR:-default}` (use this for
 secrets instead of writing them in the file); `$$` is a literal `$`.
@@ -76,7 +133,7 @@ and masked if they appear in a log line or the audit log.
 | `query_prefix` | BGE's retrieval instruction | prepended to queries (not documents) |
 | `min_score` | `0.45` | cosine similarity floor; below it, "no good match" |
 | `default_limit` / `max_limit` | `5` / `10` | results per `search_tools` call |
-| `allow_download` | `false` | download a missing model at startup instead of failing |
+| `allow_download` | `true` | download a missing model in the background (once; cached). Until it is there, and always when this is `false`, search matches keywords (BM25) |
 | `threads` | ONNX default | CPU threads for embedding |
 
 The defaults were chosen from measurements; see [search-eval.md](search-eval.md)
@@ -87,6 +144,7 @@ and rerun `make eval-search` after changing models or tools.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `reload_seconds` | `2` | how often `policies.yaml` is checked for edits; `0` disables hot reload |
+| `mode` | `enforce` | `enforce`; `audit-only` (forward every call, log the verdict it would have had); `dry-run` (forward nothing, tell the agent the verdict). See [policies.md](policies.md#modes-rolling-a-policy-out) |
 
 ### `approval`
 
@@ -109,23 +167,42 @@ Which method to use:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `path` | `../logs/audit.jsonl` | relative to `gateway.yaml` |
+| `path` | `logs/audit.jsonl` | relative to `gateway.yaml`'s folder (with no `gateway.yaml`, to the state folder) |
 | `max_bytes` | `10485760` | rotate at this size |
 | `backup_count` | `5` | rotated files kept (`audit.jsonl.1` is the newest) |
 | `max_value_chars` | `256` | longer argument values are cut, with their sha256 |
 
 Audit entries (`event` field): `gateway.start`, `gateway.stop`, `search`,
 `forward`, `call`, `approval.requested`, `approval.expired`, `policy.reload`,
-`tool.definition_changed`. A `call` entry has `correlation_id`, `session`,
+`search.model_ready`, `search.model_unavailable` (the background model download),
+`tool.definition_changed`, `tool.rejected` (a downstream tool that is not
+offered at all: unsafe name, oversized or over-deep schema, hidden characters
+in a property name; once per tool and reason). A `call` entry has `correlation_id`, `session`,
 `tool`, `arguments` (redacted), `decision`, `rule`, `check`, `reason`,
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
-`suspicious_result`, `policy_version`.
+`redacted` (counts by kind), `suspicious_result`, `result_stripped`,
+`result_blocked`, `policy_version`.
+
+Every entry starts with `prev`, the sha256 of the line before it (64 zeros for
+the very first entry), and the chain runs on across rotated files. Check it:
+
+```bash
+veto-mcp audit verify          # exit 0: intact; 1: an entry was changed, removed or inserted
+veto-mcp audit verify --json
+```
+
+`veto-mcp doctor` runs the same check. Several gateways (one per stdio client)
+can share one log: writes take a lock on `audit.jsonl.lock`. A chain cannot
+show that the newest entries were cut off, or that the whole log was rewritten;
+note the last hash `verify` prints somewhere else if that matters.
 
 `status` is one of: `ok`, `tool_error` (the tool ran and reported an error),
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
 `blocked_changed_definition`, `approval_pending`, `approval_rejected`,
-`approval_timeout`, `approval_unavailable`, `unavailable`, `timeout`,
-`downstream_error`, `audit_unavailable`, `internal_error`.
+`approval_timeout`, `approval_unavailable`, `approval_stale` (approved, but the
+tool's definition or the policy changed while the person was deciding),
+`result_blocked` (the tool ran; its result was withheld), `unavailable`,
+`timeout`, `downstream_error`, `audit_unavailable`, `dry_run`, `internal_error`.
 
 ### `limits`
 
@@ -135,6 +212,18 @@ Audit entries (`event` field): `gateway.start`, `gateway.stop`, `search`,
 | `max_result_bytes` | `1048576` | larger results are truncated (text kept up to half, binary removed) |
 | `max_description_chars` | `2000` | downstream descriptions are cut to this |
 | `max_query_chars` | `1000` | search queries are cut to this |
+
+A policy rule's `result.max_bytes` overrides `max_result_bytes` for one tool.
+
+### `results`
+
+What happens to every tool result before the agent sees it. A policy rule's
+`result:` overrides these per tool ([policies.md](policies.md#results)).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `redact` | `[]` | `secrets` (token-shaped strings and the secret values in this file) and/or `pii` (emails, Luhn-valid card numbers, US SSNs, phone numbers), replaced by `[REDACTED:<kind>]` |
+| `injection` | `flag` | a result that looks like instructions to the AI: `flag` (warn in front), `strip` (remove those lines; block if anything remains), `block` (withhold it; the agent is told the tool ran) |
 
 ### `security`
 

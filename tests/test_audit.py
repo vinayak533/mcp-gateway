@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from mcp_gateway.audit import REDACTED, AuditError, AuditLog, Metrics, Redactor
+from mcp_gateway.__main__ import main
+from mcp_gateway.audit import (
+    GENESIS,
+    REDACTED,
+    AuditError,
+    AuditLog,
+    Metrics,
+    Redactor,
+    line_hash,
+    verify_chain,
+)
 
 SECRET = "sk-live-0123456789abcdefghij"  # noqa: S105 - fake
 
@@ -89,7 +101,7 @@ def test_rotation(tmp_path: Path) -> None:
     log = AuditLog(tmp_path / "audit.jsonl", max_bytes=2048, backup_count=2)
     for i in range(200):
         log.write("call", i=i, padding="x" * 50)
-    files = sorted(p.name for p in tmp_path.iterdir())
+    files = sorted(p.name for p in tmp_path.iterdir() if p.suffix != ".lock")
     assert files == ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2"]
     for name in files:
         assert (tmp_path / name).stat().st_size <= 2048 + 200
@@ -118,3 +130,151 @@ def test_metrics_snapshot() -> None:
     assert snap["decisions"] == {"allow": 1, "deny": 2}
     assert snap["denied_by_rule"] == {"b.x": 2}
     assert snap["latency"]["max_ms"] == 10.0
+
+
+# --------------------------------------------------------------------------- #
+# Hash chain and `veto-mcp audit verify`
+# --------------------------------------------------------------------------- #
+def raw_lines(path: Path) -> list[bytes]:
+    return path.read_bytes().split(b"\n")[:-1]
+
+
+def test_each_entry_links_to_the_line_before_it(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(3):
+        log.write("call", i=i)
+    raw = raw_lines(log.path)
+    assert raw[0].startswith(b'{"prev":"')  # first, so a cut-short line keeps its link
+    entries = lines(log.path)
+    assert entries[0]["prev"] == GENESIS
+    assert entries[1]["prev"] == line_hash(raw[0])
+    assert entries[2]["prev"] == line_hash(raw[1])
+    report = verify_chain(log.path)
+    assert report.ok, report.problems
+    assert (report.entries, report.complete_history) == (3, True)
+    assert report.last_hash == line_hash(raw[2])
+
+
+@pytest.mark.parametrize(("backups", "complete"), [(20, True), (2, False)])
+def test_the_chain_runs_on_across_rotation(tmp_path: Path, backups: int, complete: bool) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl", max_bytes=2048, backup_count=backups)
+    for i in range(100):
+        log.write("call", i=i, padding="x" * 50)
+    newest = lines(log.path)[0]
+    assert newest["prev"] == line_hash(raw_lines(tmp_path / "audit.jsonl.1")[-1])
+    report = verify_chain(log.path)
+    assert report.ok, report.problems
+    assert report.complete_history is complete
+    if complete:
+        assert report.entries == 100
+
+
+def test_a_restarted_gateway_resumes_the_chain(tmp_path: Path) -> None:
+    AuditLog(tmp_path / "audit.jsonl").write("gateway.start")
+    AuditLog(tmp_path / "audit.jsonl").write("gateway.start")
+    assert verify_chain(tmp_path / "audit.jsonl").ok
+
+
+def _tamper(path: Path, how: str) -> None:
+    raw = raw_lines(path)
+    if how == "edit":
+        raw[2] = raw[2].replace(b'"i":2', b'"i":7')
+    elif how == "delete":
+        del raw[2]
+    elif how == "insert":
+        raw.insert(2, json.dumps({"prev": line_hash(raw[1]), "event": "fake"}).encode())
+    elif how == "reorder":
+        raw[2], raw[3] = raw[3], raw[2]
+    path.write_bytes(b"\n".join(raw) + b"\n")
+
+
+@pytest.mark.parametrize("how", ["edit", "delete", "insert", "reorder"])
+def test_verify_finds_changed_removed_and_inserted_entries(tmp_path: Path, how: str) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(6):
+        log.write("call", i=i)
+    _tamper(log.path, how)
+    report = verify_chain(log.path)
+    assert not report.ok
+    assert "chain broken" in report.problems[0]
+
+
+def test_a_cut_off_tail_is_not_detectable(tmp_path: Path) -> None:
+    """The documented limit: the entries up to the cut still form a valid chain."""
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(5):
+        log.write("call", i=i)
+    raw = raw_lines(log.path)
+    log.path.write_bytes(b"\n".join(raw[:3]) + b"\n")
+    report = verify_chain(log.path)
+    assert report.ok
+    assert report.last_hash != line_hash(raw[-1])  # the hash kept elsewhere would show it
+
+
+def test_a_line_cut_short_by_a_crash_is_ended_and_chained(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    log.write("call", i=0)
+    cut = b'{"prev":"' + line_hash(raw_lines(log.path)[0]).encode() + b'","ts":"2026-'
+    with log.path.open("ab") as fh:
+        fh.write(cut)
+    report = verify_chain(log.path)
+    assert report.ok
+    assert "incomplete last line" in report.warnings[0]
+    AuditLog(log.path).write("gateway.start")
+    raw = raw_lines(log.path)
+    assert raw[1] == cut
+    assert json.loads(raw[2])["prev"] == line_hash(cut)
+    report = verify_chain(log.path)
+    assert report.ok, report.problems
+    assert "cut short" in report.warnings[0]
+
+
+def test_entries_from_before_the_chain_are_counted_not_failed(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    path.write_text('{"event":"call","i":0}\n{"event":"call","i":1}\n', encoding="utf-8")
+    AuditLog(path).write("gateway.start")
+    report = verify_chain(path)
+    assert report.ok, report.problems
+    assert (report.entries, report.unchained) == (3, 2)
+    # Once the chain has started, an entry without a link is a problem.
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"event":"call","i":2}\n')
+    assert not verify_chain(path).ok
+
+
+WRITER = """
+import sys
+from pathlib import Path
+from mcp_gateway.audit import AuditLog
+log = AuditLog(Path(sys.argv[1]), max_bytes=4096, backup_count=100)
+for i in range(50):
+    log.write("call", writer=sys.argv[2], i=i, padding="x" * 40)
+"""
+
+
+def test_several_processes_share_one_chain(tmp_path: Path) -> None:
+    """One stdio gateway per client: they all append to the same file."""
+    path = tmp_path / "audit.jsonl"
+    procs = [
+        subprocess.Popen([sys.executable, "-c", WRITER, str(path), str(n)])  # noqa: S603
+        for n in range(4)
+    ]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0, 0, 0]
+    report = verify_chain(path)
+    assert report.ok, report.problems
+    assert report.complete_history
+    assert report.entries == 200
+
+
+def test_audit_verify_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(4):
+        log.write("call", i=i)
+    assert main(["audit", "verify", "--audit-log", str(log.path)]) == 0
+    assert "OK: the chain is intact" in capsys.readouterr().out
+    _tamper(log.path, "edit")
+    assert main(["audit", "verify", "--audit-log", str(log.path), "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False
+    assert out["problems"]
+    assert main(["audit", "verify", "--audit-log", str(tmp_path / "none.jsonl")]) == 1

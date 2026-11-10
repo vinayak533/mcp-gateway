@@ -3,6 +3,9 @@
 version: 1
 default: deny
 
+servers:
+  sqlite: {sql_dialect: sqlite}
+
 rules:
   - tool: weather.*
     decision: allow
@@ -19,7 +22,7 @@ rules:
   - tool: sqlite.run_query
     decision: allow
     reason: Read-only queries only.
-    sql: {argument: sql, allowed_statements: [select], max_length: 2000}
+    sql: {argument: sql, allowed_statements: [select], mode: allowlist, max_length: 2000}
     arguments:
       max_rows: {minimum: 1, maximum: 200}
     rate_limit: {max_calls: 30, per_seconds: 60}

@@ -27,7 +27,8 @@ jobs:
 
       - name: Build sdist and wheel
         run: |
-          make deps PYTHON=python
+          python -m pip install "uv>=0.13.7,<0.14"
+          UV_PYTHON=3.12 make deps
           .venv/bin/uv build --out-dir dist
 
       - name: Smoke-test the wheel in a clean environment
@@ -35,8 +36,15 @@ jobs:
           python -m venv /tmp/clean
           /tmp/clean/bin/pip install --require-hashes -r requirements.lock
           /tmp/clean/bin/pip install --no-deps dist/*.whl
-          /tmp/clean/bin/mcp-gateway --help
-          /tmp/clean/bin/mcp-gateway --version
+          /tmp/clean/bin/veto-mcp --help
+          /tmp/clean/bin/veto-mcp --version
+          # No clone, no config: the installed wheel must start with built-in defaults.
+          cd /tmp && MCP_GATEWAY_HOME=/tmp/veto-home /tmp/clean/bin/veto-mcp --check
+          MCP_GATEWAY_HOME=/tmp/veto-home /tmp/clean/bin/veto-mcp doctor --no-servers --no-model --json
+
+      - name: npm launcher version matches
+        run: |
+          python -c "import json,re,pathlib,sys; v=re.search(r'__version__ = \"(.+?)\"', pathlib.Path('src/mcp_gateway/__init__.py').read_text()).group(1); n=json.loads(pathlib.Path('npm/veto-mcp/package.json').read_text())['version']; sys.exit(0 if v==n else f'npm {n} != python {v}')"
 
       - uses: actions/upload-artifact@v4
         with:

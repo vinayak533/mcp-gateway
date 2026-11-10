@@ -32,7 +32,7 @@ flowchart LR
 | `config.py` | Loads and validates `gateway.yaml` and `policies.yaml` (pydantic, strict, readable errors, `${VAR}` interpolation, `MCP_GATEWAY__` overrides). |
 | `downstream.py` | MCP *client* to every configured server: spawn or connect, handshake, `tools/list` (paginated), one session kept open, crash detection (EOF, lost subscription, health probe), restart with backoff, timeouts, `tools/list_changed` refresh. Tools are namespaced `server.tool`. |
 | `index.py` | Embeds one document per tool (name, title, description, parameters) with `BAAI/bge-base-en-v1.5` via FastEmbed (ONNX, CPU); queries use the query encoder with BGE's instruction; cosine ranking, top-k, `min_score`. Incremental rebuilds. |
-| `sanitize.py` | Cleans untrusted text (ANSI, invisible/bidi characters), flags injection-like phrases, fingerprints tool definitions. |
+| `sanitize.py` | Cleans untrusted text (ANSI, invisible/bidi characters) in tool definitions, including every string in the input schema, and more lightly in results; refuses definitions it cannot clean; flags injection-like phrases, reading through hidden characters; fingerprints tool definitions. |
 | `policy/` | `engine.py` (deterministic default-deny decisions), `sql.py`, `paths.py`, `arguments.py`, `ratelimit.py`, `store.py` (hot reload, last-good on error). No I/O, no LLM. |
 | `approval.py` | `Approver` interface; terminal and callback approvers; multi-round-trip elicitation bookkeeping. `approval_web.py`: the localhost approval page. |
 | `audit.py` | JSON Lines audit log with rotation, redaction, and in-memory metrics. |

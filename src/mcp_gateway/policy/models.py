@@ -31,9 +31,20 @@ from pydantic import (
     model_validator,
 )
 
+from mcp_gateway.policy.sql_catalog import DANGEROUS_FUNCTIONS
+
 Decision = Literal["allow", "deny", "require_approval"]
 SqlStatement = Literal["select", "insert", "update", "delete"]
 SqlDialect = Literal["sqlite", "postgres", "mysql", "duckdb", "tsql", "bigquery", "snowflake"]
+SqlMode = Literal["denylist", "allowlist"]
+RedactKind = Literal["secrets", "pii"]
+"""What result redaction hides: ``secrets`` (token-shaped strings and the
+gateway's own configured secrets) and ``pii`` (emails, card numbers, phone and
+US social security numbers)."""
+InjectionAction = Literal["flag", "strip", "block"]
+"""What happens to a tool result that looks like instructions to the model:
+``flag`` adds a warning, ``strip`` removes the offending lines, ``block``
+withholds the whole result."""
 
 # "<server>.<tool>" or "<server>.*". Server names match gateway.yaml's rule;
 # tool names follow the MCP spec's recommended charset.
@@ -91,13 +102,31 @@ class SqlRule(_Strict):
     argument: str = "sql"
     allowed_statements: Annotated[list[SqlStatement], Field(min_length=1)] = ["select"]
     max_length: PositiveInt = 10_000
-    dialect: SqlDialect = Field("sqlite", description="sqlglot dialect of the downstream database.")
+    dialect: SqlDialect = Field(
+        "sqlite",
+        description=(
+            "sqlglot dialect of the downstream database. In a policy file, pin it once per "
+            "server instead (servers: {db: {sql_dialect: postgres}}); a rule may restate it "
+            "but never contradict it."
+        ),
+    )
+    mode: SqlMode = Field(
+        "denylist",
+        description=(
+            "denylist: anything not known to be dangerous passes. allowlist: SELECT only, "
+            "and only constructs and functions known to be safe (plus allow_functions)."
+        ),
+    )
     allow_comments: bool = Field(
         False, description="SQL comments are rejected by default: they hide intent from reviewers."
     )
     deny_functions: list[str] = Field(
         default_factory=list,
         description="Extra function names to reject, on top of the built-in dangerous ones.",
+    )
+    allow_functions: list[str] = Field(
+        default_factory=list,
+        description="allowlist mode: extra function names to allow (never a dangerous one).",
     )
 
     @field_validator("allowed_statements")
@@ -106,6 +135,20 @@ class SqlRule(_Strict):
         if len(set(value)) != len(value):
             raise ValueError("allowed_statements has duplicates")
         return value
+
+    @model_validator(mode="after")
+    def _mode_consistent(self) -> Self:
+        if self.mode == "allowlist" and self.allowed_statements != ["select"]:
+            raise ValueError(
+                "sql mode allowlist is SELECT-only: allowed_statements must be [select]"
+            )
+        if self.allow_functions and self.mode != "allowlist":
+            raise ValueError("allow_functions only applies to sql mode allowlist")
+        denied = DANGEROUS_FUNCTIONS | {f.lower() for f in self.deny_functions}
+        clash = sorted({f.lower() for f in self.allow_functions} & denied)
+        if clash:
+            raise ValueError(f"allow_functions cannot allow a denied function: {', '.join(clash)}")
+        return self
 
 
 class PathRule(_Strict):
@@ -153,6 +196,28 @@ class RateLimit(_Strict):
     scope: Literal["tool", "session"] = "tool"
 
 
+class ResultRule(_Strict):
+    """What happens to this tool's results. Unset fields use gateway.yaml's ``results:``
+    and ``limits.max_result_bytes``."""
+
+    max_bytes: Annotated[int, Field(ge=1024)] | None = Field(
+        None, description="Results above this size are cut (default: limits.max_result_bytes)."
+    )
+    redact: list[RedactKind] | None = Field(
+        None, description="secrets and/or pii to mask in results; [] for none."
+    )
+    injection: InjectionAction | None = Field(
+        None, description="flag, strip or block results that look like instructions to the AI."
+    )
+
+    @field_validator("redact")
+    @classmethod
+    def _unique_redact(cls, value: list[RedactKind] | None) -> list[RedactKind] | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("redact has duplicates")
+        return value
+
+
 class ToolRule(_Strict):
     tool: Annotated[str, Field(pattern=TOOL_PATTERN)]
     decision: Decision
@@ -161,6 +226,7 @@ class ToolRule(_Strict):
     sql: SqlRule | None = None
     paths: list[PathRule] = Field(default_factory=list)
     rate_limit: RateLimit | None = None
+    result: ResultRule | None = None
 
     @property
     def server(self) -> str:
@@ -173,7 +239,7 @@ class ToolRule(_Strict):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         has_constraints = bool(self.arguments or self.sql or self.paths or self.rate_limit)
-        if self.decision == "deny" and has_constraints:
+        if self.decision == "deny" and (has_constraints or self.result is not None):
             raise ValueError("a deny rule cannot have constraints; they would never be checked")
         checked = [p.argument for p in self.paths] + ([self.sql.argument] if self.sql else [])
         if len(set(checked)) != len(checked):
@@ -181,10 +247,72 @@ class ToolRule(_Strict):
         return self
 
 
+class ServerPolicy(_Strict):
+    """Facts about one downstream server that every rule for it shares."""
+
+    sql_dialect: SqlDialect | None = Field(
+        None, description="The database dialect every SQL rule of this server parses as."
+    )
+
+
 class PolicyConfig(_Strict):
     version: Literal[1] = 1
     default: Literal["deny"] = "deny"
+    servers: dict[Annotated[str, Field(pattern=rf"^{_SERVER_PART}$")], ServerPolicy] = Field(
+        default_factory=dict
+    )
     rules: list[ToolRule] = Field(default_factory=list)
+
+    @property
+    def server_names(self) -> set[str]:
+        """Every server this policy names, in rules or under ``servers:``."""
+        return {r.server for r in self.rules} | set(self.servers)
+
+    @model_validator(mode="after")
+    def _pin_sql_dialects(self) -> Self:
+        """Give every SQL rule of a server the same dialect, and say so if that is unclear.
+
+        A server's dialect is its ``servers:`` pin, else the one dialect its rules
+        state. Rules that state none take it. Two different dialects for one
+        server, or SQL rules with no dialect anywhere, are errors: parsing a
+        query as the wrong dialect is how a parser differential gets in.
+        """
+        by_server: dict[str, list[ToolRule]] = {}
+        for rule in self.rules:
+            if rule.sql is not None:
+                by_server.setdefault(rule.server, []).append(rule)
+        pinned: dict[str, SqlDialect] = {}
+        for server, rules in by_server.items():
+            pin = self.servers[server].sql_dialect if server in self.servers else None
+            stated = {r.sql.dialect for r in rules if r.sql and "dialect" in r.sql.model_fields_set}
+            if pin is not None and stated - {pin}:
+                odd = next(r.tool for r in rules if r.sql and r.sql.dialect != pin)
+                raise ValueError(
+                    f"{odd}: sql dialect {sorted(stated - {pin})[0]} contradicts the "
+                    f"{pin} pinned for server {server!r}"
+                )
+            if pin is None and len(stated) > 1:
+                raise ValueError(
+                    f"server {server!r}: its SQL rules use different dialects "
+                    f"({', '.join(sorted(stated))}); pin one: servers: {{{server}: "
+                    "{sql_dialect: ...}}"
+                )
+            dialect = pin or next(iter(stated), None)
+            if dialect is None:
+                raise ValueError(
+                    f"server {server!r} has SQL rules but no dialect: add servers: "
+                    f"{{{server}: {{sql_dialect: sqlite}}}} (or postgres, mysql, ...)"
+                )
+            pinned[server] = dialect
+        if pinned:
+            rules = [
+                r.model_copy(update={"sql": r.sql.model_copy(update={"dialect": pinned[r.server]})})
+                if r.sql is not None
+                else r
+                for r in self.rules
+            ]
+            object.__setattr__(self, "rules", rules)
+        return self
 
     @field_validator("default", mode="before")
     @classmethod

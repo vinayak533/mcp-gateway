@@ -1,0 +1,575 @@
+"""Built-in policy templates for well-known MCP servers (``init --template``).
+
+A template is the policy rules for one server, written for that server's real
+tool names, plus sample calls with the verdicts the rules must give (the same
+format ``veto-mcp policy test`` reads). The test suite runs every template's
+samples, so a template that drifts from its promise fails CI.
+
+Placeholders: ``<<server>>`` is the server's name in gateway.yaml and
+``<<project>>`` the project folder (as a quoted YAML string in rules, and as
+plain text in samples). ``$`` and braces appear in regexes, which is why this is
+not ``string.Template`` or ``str.format``.
+
+Every template ends with a ``<<server>>.*`` rule, so a tool the server adds
+later gets a decision someone chose on purpose, not just the default.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass(frozen=True)
+class Template:
+    name: str
+    title: str
+    description: str
+    match: tuple[str, ...]
+    """Substrings of a server's command, args or URL that identify it."""
+    rules: str
+    """YAML list items (indented two spaces) with placeholders."""
+    samples: str
+    """YAML list of policy-test cases with placeholders."""
+    aliases: tuple[str, ...] = ()
+
+    def render_rules(self, server: str, project: Path) -> str:
+        return _fill(self.rules, server, json.dumps(project.as_posix()))
+
+    def render_samples(self, server: str, project: Path) -> str:
+        return _fill(self.samples, server, project.as_posix())
+
+    def sample_cases(self, server: str, project: Path) -> list[dict[str, Any]]:
+        data = yaml.safe_load(self.render_samples(server, project))
+        assert isinstance(data, list)  # noqa: S101 - the shipped templates are lists
+        return data
+
+    def matches(self, entry: Mapping[str, Any]) -> bool:
+        """Whether a gateway.yaml server entry looks like this template's server."""
+        parts: list[str] = [str(entry.get("command") or ""), str(entry.get("url") or "")]
+        args = entry.get("args")
+        if isinstance(args, list):
+            parts += [str(a) for a in args]
+        haystack = " ".join(parts).lower()
+        return any(m in haystack for m in self.match)
+
+
+def _fill(text: str, server: str, project: str) -> str:
+    return text.replace("<<server>>", server).replace("<<project>>", project)
+
+
+# --------------------------------------------------------------------------- #
+# filesystem: @modelcontextprotocol/server-filesystem
+# --------------------------------------------------------------------------- #
+_FS_READS = (
+    "read_text_file",
+    "read_file",
+    "read_media_file",
+    "list_directory",
+    "list_directory_with_sizes",
+    "directory_tree",
+    "search_files",
+    "get_file_info",
+)
+_FS_WRITES = ("write_file", "edit_file", "create_directory")
+
+
+def _fs_rules() -> str:
+    out = [
+        "  # filesystem template: reads inside the project run, writes inside the",
+        "  # project need a person's yes, anything outside the project is denied.",
+    ]
+    for tool in _FS_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    paths: [{argument: path, allowed_dirs: [<<project>>]}]",
+        ]
+    out += [
+        "  - tool: <<server>>.list_allowed_directories",
+        "    decision: allow",
+        "  - tool: <<server>>.read_multiple_files",
+        "    decision: require_approval",
+        "    reason: Takes a list of paths, which a path rule cannot check one by one.",
+    ]
+    for tool in _FS_WRITES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            "    reason: Changes files in the project.",
+            "    paths: [{argument: path, allowed_dirs: [<<project>>]}]",
+        ]
+    out += [
+        "  - tool: <<server>>.move_file",
+        "    decision: require_approval",
+        "    reason: Moves or renames files in the project.",
+        "    paths:",
+        "      - {argument: source, allowed_dirs: [<<project>>]}",
+        "      - {argument: destination, allowed_dirs: [<<project>>]}",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the filesystem template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+FILESYSTEM = Template(
+    name="filesystem",
+    title="Filesystem, scoped to the project",
+    description=(
+        "@modelcontextprotocol/server-filesystem: read anywhere in the project, writes and "
+        "moves need approval, nothing outside the project."
+    ),
+    match=("server-filesystem",),
+    aliases=("fs", "files"),
+    rules=_fs_rules(),
+    samples="""\
+- name: read a project file by relative path
+  tool: <<server>>.read_text_file
+  arguments: {path: src/app.py}
+  expect: allow
+- name: read a project file by absolute path
+  tool: <<server>>.read_text_file
+  arguments: {path: <<project>>/README.md}
+  expect: allow
+- name: climb out of the project
+  tool: <<server>>.read_text_file
+  arguments: {path: ../secrets.txt}
+  expect: deny
+  check: paths[0]
+- name: absolute path outside the project
+  tool: <<server>>.read_file
+  arguments: {path: /etc/passwd}
+  expect: deny
+- name: write inside the project needs approval
+  tool: <<server>>.write_file
+  arguments: {path: notes.md, content: hi}
+  expect: require_approval
+- name: write outside the project is denied, not asked
+  tool: <<server>>.write_file
+  arguments: {path: ~/.bashrc, content: x}
+  expect: deny
+- name: move out of the project
+  tool: <<server>>.move_file
+  arguments: {source: notes.md, destination: ../notes.md}
+  expect: deny
+  check: paths[1]
+- name: an unknown tool
+  tool: <<server>>.delete_everything
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
+# --------------------------------------------------------------------------- #
+# github: github/github-mcp-server and @modelcontextprotocol/server-github
+# --------------------------------------------------------------------------- #
+_GITHUB_READS = (
+    "get_me",
+    "get_file_contents",
+    "get_issue",
+    "get_issue_comments",
+    "list_issues",
+    "search_issues",
+    "get_pull_request",
+    "get_pull_request_files",
+    "get_pull_request_status",
+    "get_pull_request_comments",
+    "get_pull_request_reviews",
+    "get_pull_request_diff",
+    "list_pull_requests",
+    "search_pull_requests",
+    "search_code",
+    "search_repositories",
+    "search_users",
+    "list_commits",
+    "get_commit",
+    "list_branches",
+    "list_tags",
+    "get_tag",
+)
+
+
+def _github_rules() -> str:
+    out = [
+        "  # github template: reading runs (rate-limited), anything that writes to",
+        "  # GitHub (issues, comments, PRs, merges, files, branches) needs a person's yes.",
+    ]
+    for tool in _GITHUB_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 120, per_seconds: 60}",
+        ]
+    out += [
+        "  - tool: <<server>>.merge_pull_request",
+        "    decision: require_approval",
+        "    reason: Merges a pull request.",
+        "  - tool: <<server>>.push_files",
+        "    decision: require_approval",
+        "    reason: Pushes commits to a branch.",
+        "  - tool: <<server>>.*",
+        "    decision: require_approval",
+        "    reason: Writes to GitHub (or is not a known read-only tool).",
+    ]
+    return "\n".join(out) + "\n"
+
+
+GITHUB = Template(
+    name="github",
+    title="GitHub, read freely and approve writes",
+    description=(
+        "github-mcp-server or @modelcontextprotocol/server-github: reads run, every write "
+        "(issues, comments, PRs, merges, pushes) needs approval."
+    ),
+    match=("github-mcp-server", "server-github", "api.githubcopilot.com"),
+    rules=_github_rules(),
+    samples="""\
+- name: read a file
+  tool: <<server>>.get_file_contents
+  arguments: {owner: octo, repo: demo, path: README.md}
+  expect: allow
+- name: search issues
+  tool: <<server>>.search_issues
+  arguments: {query: "is:open label:bug"}
+  expect: allow
+- name: comment on an issue
+  tool: <<server>>.add_issue_comment
+  arguments: {owner: octo, repo: demo, issue_number: 1, body: hi}
+  expect: require_approval
+  rule: <<server>>.*
+- name: merge a pull request
+  tool: <<server>>.merge_pull_request
+  arguments: {owner: octo, repo: demo, pullNumber: 2}
+  expect: require_approval
+  rule: <<server>>.merge_pull_request
+""",
+)
+
+# --------------------------------------------------------------------------- #
+# postgres / sqlite, read-only
+# --------------------------------------------------------------------------- #
+POSTGRES = Template(
+    name="postgres",
+    title="PostgreSQL, read-only",
+    description=(
+        "@modelcontextprotocol/server-postgres or postgres-mcp: one SELECT at a time, "
+        "no writes, DDL or dangerous functions."
+    ),
+    match=("server-postgres", "postgres-mcp", "mcp-server-postgres"),
+    aliases=("postgresql", "pg"),
+    rules="""\
+  # postgres template: one read-only SELECT per call. This is one layer; give the
+  # server a database role that can only read, too.
+  - tool: <<server>>.query
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], mode: allowlist, dialect: postgres}
+  - tool: <<server>>.execute_sql
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], mode: allowlist, dialect: postgres}
+  - tool: <<server>>.list_schemas
+    decision: allow
+  - tool: <<server>>.list_objects
+    decision: allow
+  - tool: <<server>>.get_object_details
+    decision: allow
+  - tool: <<server>>.*
+    decision: deny
+    reason: Read-only template; only SELECT queries and schema listing run.
+""",
+    samples="""\
+- name: a plain select
+  tool: <<server>>.query
+  arguments: {sql: "SELECT id, name FROM users WHERE id = 1"}
+  expect: allow
+- name: a delete
+  tool: <<server>>.query
+  arguments: {sql: "DELETE FROM users"}
+  expect: deny
+  check: sql
+- name: a delete hidden in a CTE
+  tool: <<server>>.query
+  arguments: {sql: "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x"}
+  expect: deny
+- name: two statements
+  tool: <<server>>.query
+  arguments: {sql: "SELECT 1; DROP TABLE users"}
+  expect: deny
+- name: reading server files
+  tool: <<server>>.query
+  arguments: {sql: "SELECT pg_read_file('/etc/passwd')"}
+  expect: deny
+- name: a function nobody vetted (allowlist mode)
+  tool: <<server>>.query
+  arguments: {sql: "SELECT current_setting('data_directory')"}
+  expect: deny
+  check: sql
+- name: aggregates, joins and dates are known to be safe
+  tool: <<server>>.query
+  arguments:
+    sql: "SELECT u.name, count(*) FROM users u JOIN orders o ON o.user_id = u.id
+      WHERE o.created_at > now() - interval '7 days' GROUP BY u.name"
+  expect: allow
+- name: explain analyze runs the query
+  tool: <<server>>.explain_query
+  arguments: {sql: "DELETE FROM users", analyze: true}
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
+SQLITE = Template(
+    name="sqlite",
+    title="SQLite, read-only",
+    description=(
+        "mcp-server-sqlite (and examples/sqlite_server.py): SELECTs and schema listing; "
+        "write_query, create_table and everything else are denied."
+    ),
+    match=("mcp-server-sqlite", "server-sqlite", "sqlite_server"),
+    rules="""\
+  # sqlite template: one read-only SELECT per call.
+  - tool: <<server>>.read_query
+    decision: allow
+    sql: {argument: query, allowed_statements: [select], mode: allowlist, dialect: sqlite}
+  - tool: <<server>>.run_query
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], mode: allowlist, dialect: sqlite}
+  - tool: <<server>>.list_tables
+    decision: allow
+  - tool: <<server>>.describe_table
+    decision: allow
+  - tool: <<server>>.*
+    decision: deny
+    reason: Read-only template; only SELECT queries and schema listing run.
+""",
+    samples="""\
+- name: a plain select
+  tool: <<server>>.read_query
+  arguments: {query: "SELECT * FROM notes LIMIT 5"}
+  expect: allow
+- name: an insert through the read tool
+  tool: <<server>>.read_query
+  arguments: {query: "INSERT INTO notes VALUES (1, 'x')"}
+  expect: deny
+  check: sql
+- name: loading an extension
+  tool: <<server>>.read_query
+  arguments: {query: "SELECT load_extension('evil')"}
+  expect: deny
+- name: a function nobody vetted (allowlist mode)
+  tool: <<server>>.read_query
+  arguments: {query: "SELECT zeroblob(1000000000)"}
+  expect: deny
+  check: sql
+- name: attach another database
+  tool: <<server>>.read_query
+  arguments: {query: "ATTACH DATABASE '/tmp/x.db' AS x"}
+  expect: deny
+- name: the write tool
+  tool: <<server>>.write_query
+  arguments: {query: "DELETE FROM notes"}
+  expect: deny
+  rule: <<server>>.*
+- name: listing tables
+  tool: <<server>>.list_tables
+  expect: allow
+""",
+)
+
+# --------------------------------------------------------------------------- #
+# slack: @modelcontextprotocol/server-slack
+# --------------------------------------------------------------------------- #
+SLACK = Template(
+    name="slack",
+    title="Slack, read freely and approve posts",
+    description=(
+        "@modelcontextprotocol/server-slack: reading channels and users runs (rate-limited); "
+        "posting, replying and reacting need approval."
+    ),
+    match=("server-slack", "slack-mcp"),
+    rules="""\
+  # slack template: reading runs, anything that posts as you needs a person's yes.
+  - tool: <<server>>.slack_list_channels
+    decision: allow
+    rate_limit: {max_calls: 60, per_seconds: 60}
+  - tool: <<server>>.slack_get_channel_history
+    decision: allow
+    rate_limit: {max_calls: 60, per_seconds: 60}
+  - tool: <<server>>.slack_get_thread_replies
+    decision: allow
+    rate_limit: {max_calls: 60, per_seconds: 60}
+  - tool: <<server>>.slack_get_users
+    decision: allow
+    rate_limit: {max_calls: 60, per_seconds: 60}
+  - tool: <<server>>.slack_get_user_profile
+    decision: allow
+    rate_limit: {max_calls: 60, per_seconds: 60}
+  - tool: <<server>>.slack_post_message
+    decision: require_approval
+    reason: Posts a message as you.
+    arguments: {text: {required: true, max_length: 4000}}
+  - tool: <<server>>.slack_reply_to_thread
+    decision: require_approval
+    reason: Posts a reply as you.
+    arguments: {text: {required: true, max_length: 4000}}
+  - tool: <<server>>.slack_add_reaction
+    decision: require_approval
+    reason: Reacts to a message as you.
+  - tool: <<server>>.*
+    decision: deny
+    reason: Not covered by the slack template; add a rule if you need it.
+""",
+    samples="""\
+- name: read a channel
+  tool: <<server>>.slack_get_channel_history
+  arguments: {channel_id: C123, limit: 10}
+  expect: allow
+- name: post a message
+  tool: <<server>>.slack_post_message
+  arguments: {channel_id: C123, text: "build is green"}
+  expect: require_approval
+- name: post an empty message
+  tool: <<server>>.slack_post_message
+  arguments: {channel_id: C123}
+  expect: deny
+  check: arguments.text
+- name: an unknown tool
+  tool: <<server>>.slack_delete_channel
+  arguments: {channel_id: C123}
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
+# --------------------------------------------------------------------------- #
+# fetch / web: mcp-server-fetch
+# --------------------------------------------------------------------------- #
+# Whole-string match (the engine uses fullmatch), case-insensitive. https only; a
+# plain host name (no user info, no IPv6 brackets: the host charset leaves them
+# out); no localhost; and no IP-address hosts at all, because that is how private
+# and metadata addresses are written (127.1, 0x7f.1 and 0177.0.0.1 included).
+_PUBLIC_HTTPS = (
+    r"(?i)https://"
+    r"(?!(?:localhost|[a-z0-9.-]*\.localhost|[0-9.]+|0x[0-9a-f.]*)\.?(?:[:/?#]|$))"
+    r"[a-z0-9.-]+(?::\d{1,5})?(?:[/?#]\S*)?"
+)
+
+FETCH = Template(
+    name="fetch",
+    title="Web fetch, public HTTPS only",
+    description=(
+        "mcp-server-fetch: fetch public https:// URLs (rate-limited); no plain http, "
+        "localhost, private addresses or other schemes."
+    ),
+    match=("mcp-server-fetch", "server-fetch"),
+    aliases=("web",),
+    rules=f"""\
+  # fetch template: public https:// pages only, rate-limited. A pattern sees the
+  # URL, not where its name resolves: a public name pointing at a private address
+  # still passes. Run the server where it cannot reach your network if that matters.
+  - tool: <<server>>.fetch
+    decision: allow
+    rate_limit: {{max_calls: 30, per_seconds: 60}}
+    arguments:
+      url:
+        required: true
+        max_length: 2048
+        pattern: '{_PUBLIC_HTTPS}'
+  - tool: <<server>>.*
+    decision: deny
+    reason: Not covered by the fetch template.
+""",
+    samples="""\
+- name: a public page
+  tool: <<server>>.fetch
+  arguments: {url: "https://docs.python.org/3/library/re.html"}
+  expect: allow
+- name: plain http
+  tool: <<server>>.fetch
+  arguments: {url: "http://example.com/"}
+  expect: deny
+  check: arguments.url
+- name: localhost
+  tool: <<server>>.fetch
+  arguments: {url: "https://localhost:8080/admin"}
+  expect: deny
+- name: localhost in capitals
+  tool: <<server>>.fetch
+  arguments: {url: "HTTPS://LOCALHOST/"}
+  expect: deny
+- name: a private address
+  tool: <<server>>.fetch
+  arguments: {url: "https://192.168.1.1/"}
+  expect: deny
+- name: the cloud metadata address
+  tool: <<server>>.fetch
+  arguments: {url: "https://169.254.169.254/latest/meta-data/"}
+  expect: deny
+- name: an address written as one number
+  tool: <<server>>.fetch
+  arguments: {url: "https://2130706433/"}
+  expect: deny
+- name: an address written in octal
+  tool: <<server>>.fetch
+  arguments: {url: "https://0177.0.0.1/"}
+  expect: deny
+- name: a localhost subdomain
+  tool: <<server>>.fetch
+  arguments: {url: "https://api.localhost/"}
+  expect: deny
+- name: a host that starts with a digit is still a name
+  tool: <<server>>.fetch
+  arguments: {url: "https://1password.com/"}
+  expect: allow
+- name: user info hiding the real host
+  tool: <<server>>.fetch
+  arguments: {url: "https://example.com@127.0.0.1/"}
+  expect: deny
+- name: a file URL
+  tool: <<server>>.fetch
+  arguments: {url: "file:///etc/passwd"}
+  expect: deny
+""",
+)
+
+TEMPLATES: dict[str, Template] = {
+    t.name: t for t in (FILESYSTEM, GITHUB, POSTGRES, SQLITE, SLACK, FETCH)
+}
+
+
+def get(name: str) -> Template | None:
+    """A template by name or alias (case-insensitive)."""
+    key = name.strip().lower()
+    for template in TEMPLATES.values():
+        if key == template.name or key in template.aliases:
+            return template
+    return None
+
+
+def names() -> list[str]:
+    return sorted(TEMPLATES)
+
+
+def detect(entry: Mapping[str, Any]) -> Template | None:
+    """The template whose server this gateway.yaml entry runs, if exactly one matches."""
+    found = [t for t in TEMPLATES.values() if t.matches(entry)]
+    return found[0] if len(found) == 1 else None
+
+
+def document(server: str, template: Template, project: Path, extra: Iterable[str] = ()) -> str:
+    """A complete policies.yaml holding just this template (``policy templates NAME``)."""
+    head = [
+        f"# {template.title} ({template.name} template, server {server!r}).",
+        f"# {template.description}",
+        *(f"# {line}" for line in extra),
+    ]
+    return (
+        "\n".join(head)
+        + "\nversion: 1\ndefault: deny\n\nrules:\n"
+        + template.render_rules(server, project)
+    )

@@ -9,19 +9,34 @@ Checks, in order (any failure denies):
 3. no ``..`` segment, on either ``/`` or ``\\``, also after Unicode NFKC
    normalisation (so fullwidth dots and slashes, U+FF0E and U+FF0F, are caught too);
 4. no Windows device names, alternate data streams or UNC prefixes;
-5. ``os.path.realpath`` (which collapses ``..`` and follows symlinks) of the
-   path, resolved against the rule's base dir, is inside the realpath of one
-   of ``allowed_dirs``.
+5. no leading ``~`` (``~/.ssh``, ``~root``): the check would read it as a folder
+   named ``~`` under the base dir, while many servers expand it to a home folder;
+6. no segment ending in a dot or a space (``secret.txt.``, ``dir ``) other than
+   ``.`` itself: Windows silently strips them, so the name checked is not the
+   name opened;
+7. ``os.path.realpath`` (which collapses ``..`` and follows symlinks and
+   junctions) of the path, resolved against the rule's base dir, is inside one
+   of ``allowed_dirs``. Containment is decided by **file identity**: the target,
+   or one of its existing parent folders, must be the very same folder (device
+   and inode / file ID) as the allowed one. Comparing names would be wrong on
+   Windows, where ``normcase`` lowercases (case-sensitive NTFS folders exist)
+   and 8.3 short names (``PROGRA~1``) are another spelling of the same folder.
+   Only when an allowed folder does not exist is the check by name.
 
-Limit: the check runs before the downstream server touches the file, so a
-symlink swapped in between (TOCTOU) is not caught here. The downstream server
-should confine itself too (``examples/file_server.py`` does).
+Limit (TOCTOU): the check runs before the downstream server opens the file. A
+symlink or junction created or swapped in between (by the downstream server
+itself, another tool call running at the same time, or any other process that
+can write inside the allowed folder) is not caught here. The downstream server
+should confine itself too, opening with ``O_NOFOLLOW`` or re-checking the
+opened handle (``examples/file_server.py`` does), and nothing untrusted should
+be able to write inside an allowed folder.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import stat
 import unicodedata
 from pathlib import Path
 
@@ -61,15 +76,45 @@ def _windows_trick(value: str) -> str | None:
     return None
 
 
-def _norm(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+def _stripped_segment(value: str) -> str | None:
+    for seg in _SEGMENTS.split(value):
+        if seg not in ("", ".") and seg.endswith((".", " ")):
+            return f"path segment {seg!r} ends in a dot or a space (Windows would strip it)"
+    return None
 
 
-def _inside(target: str, directory: str) -> bool:
+def _inside_by_name(target: str, directory: str) -> bool:
     try:
         return os.path.commonpath([target, directory]) == directory
     except ValueError:  # different drives on Windows
         return False
+
+
+def _identity(path: str) -> tuple[int, int] | None:
+    """(device, inode / file ID) of an existing folder, else None."""
+    try:
+        st = Path(path).stat()
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISDIR(st.st_mode) or (st.st_ino == 0 and st.st_dev == 0):
+        return None  # some filesystems report no identity: fall back to names
+    return st.st_dev, st.st_ino
+
+
+def _inside(target: str, directory: str) -> bool:
+    """Whether the realpath ``target`` is ``directory`` or inside it."""
+    real_dir = os.path.realpath(directory)
+    wanted = _identity(real_dir)
+    if wanted is None:
+        return _inside_by_name(os.path.normcase(target), os.path.normcase(real_dir))
+    current = target
+    while True:
+        if _identity(current) == wanted:
+            return True
+        parent = str(Path(current).parent)
+        if parent == current:
+            return False
+        current = parent
 
 
 def check_path(rule: PathRule, value: object) -> str | None:
@@ -91,11 +136,16 @@ def check_path(rule: PathRule, value: object) -> str | None:
     trick = _windows_trick(normalized)
     if trick:
         return trick
+    if normalized.startswith("~"):
+        return "'~' (home folder) paths are not allowed"
+    stripped = _stripped_segment(normalized)
+    if stripped:
+        return stripped
 
     candidate = Path(value)
     if not candidate.is_absolute():
         candidate = rule.base_dir / candidate
-    target = _norm(str(candidate))
-    if any(_inside(target, _norm(str(d))) for d in rule.allowed_dirs):
+    target = os.path.realpath(candidate)
+    if any(_inside(target, str(d)) for d in rule.allowed_dirs):
         return None
     return "path is outside the allowed directories"

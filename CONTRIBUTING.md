@@ -9,6 +9,20 @@ make setup        # Windows: .\make.ps1 setup
 Everything (Python packages, Node tools, model weights, caches) stays inside
 the project folder. Never `pip install` globally for this project.
 
+`.venv` is created and managed by [uv](https://docs.astral.sh/uv/)
+(`uv sync --locked --extra dev`). Any uv on your PATH works. Without one,
+`.\make.ps1 setup` fetches a private copy into `.cache/bootstrap`; with GNU
+make, do the same by hand:
+
+```bash
+python3 -m pip install --target .cache/bootstrap uv
+make setup UV=.cache/bootstrap/bin/uv
+```
+
+uv is told never to download its own Python (`UV_PYTHON_DOWNLOADS=never`), so
+it uses one you already have. `.python-version` asks for 3.13; set `UV_PYTHON`
+to use another (3.11 or newer).
+
 ## Before you push
 
 ```bash
@@ -27,8 +41,10 @@ The pre-commit hooks run ruff and mypy from `.venv`.
 - **No LLM in the security path.** Policy decisions are deterministic.
 - **Every security fix comes with a test** in the bypass corpus
   (`tests/test_policy.py`) or the integration suite (`tests/test_server.py`).
-- **Pinned dependencies.** Change ranges in `pyproject.toml`, then
-  `make lock`, `make setup`, `make audit-deps`, and commit both files.
+- **Pinned dependencies.** `uv.lock` is the source of truth;
+  `requirements.lock` is its export for pip-audit and Docker. Change ranges in
+  `pyproject.toml`, then `make lock`, `make setup`, `make audit-deps`, and
+  commit all three files. A test fails if the two lockfiles disagree.
 - **Honest docs.** If something is not protected, say so in
   `docs/limitations.md`.
 
