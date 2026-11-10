@@ -29,14 +29,19 @@ ReloadCallback = Callable[[bool, str], None]
 class PolicyStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None,
         initial: PolicyConfig,
         known_servers: Collection[str],
         *,
         limiter: RateLimiter | None = None,
         on_reload: ReloadCallback | None = None,
+        loader: Callable[[], PolicyConfig] | None = None,
     ) -> None:
+        """``path`` is the file to watch: policies.yaml, or gateway.yaml when the
+        policy is a section of it (then ``loader`` reads that section). ``None``
+        means there is no policy file: every call is denied and nothing reloads."""
         self.path = path
+        self._loader = loader
         self._known = frozenset(known_servers)
         self._limiter = limiter or RateLimiter()
         self._engine = PolicyEngine(initial, self._limiter)
@@ -49,6 +54,8 @@ class PolicyStore:
         return self._engine
 
     def _stat(self) -> tuple[int, int] | None:
+        if self.path is None:
+            return None
         try:
             st = self.path.stat()
         except OSError:
@@ -64,8 +71,10 @@ class PolicyStore:
         return self.reload()
 
     def reload(self) -> bool:
+        if self.path is None:
+            return False
         try:
-            config = load_policy_config(self.path)
+            config = self._loader() if self._loader else load_policy_config(self.path)
             unknown = sorted({r.server for r in config.rules} - self._known)
             if unknown:
                 raise ConfigError(self.path, [f"unknown server(s): {', '.join(unknown)}"])
@@ -77,6 +86,8 @@ class PolicyStore:
         self._engine = PolicyEngine(config, self._limiter)
         self.version += 1
         message = f"policy reloaded from {self.path.name} ({len(config.rules)} rules)"
+        # The single-file form: gateway.yaml changed. Only its policy is re-read here;
+        # servers and settings need a restart.
         log.info("%s", message)
         self._notify(ok=True, message=message)
         return True

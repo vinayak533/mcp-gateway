@@ -75,7 +75,9 @@ search:
   min_score: 0.45                  # below this: "no good match" instead of junk
   default_limit: 5
   max_limit: 10
-  allow_download: false            # never reach the network at runtime; run `make models`
+  allow_download: false            # a checkout fetches models with `make models`. The
+                                   # default is true: download in the background and
+                                   # match keywords until the model is there.
 
 # How often policies.yaml is checked for edits (0 disables hot reload). An
 # invalid edit is rejected and the previous policy stays in force.

@@ -5,6 +5,48 @@ All notable changes are recorded here. The project follows
 
 ## [Unreleased]
 
+### Added (Phase 1: zero-friction setup)
+- The distribution is now `veto-mcp`, with a `veto-mcp` command, so
+  `uvx veto-mcp` and `pipx run veto-mcp` work without a clone.
+- Runs with no config: no servers, nothing callable, and a message telling
+  the agent to run `veto-mcp init`. Config is looked up in the user's config
+  folder (never the current directory); `MCP_GATEWAY_HOME` puts config, state
+  and cache in one folder.
+- `veto-mcp init`: imports servers from Claude Desktop, Claude Code, Cursor,
+  VS Code, Windsurf, Zed and Cline into `gateway.yaml`, writes a starter
+  policy (every server at `require_approval`), and offers to make the gateway
+  the only MCP server in those clients. `--yes`, `--single-file`, `--client`,
+  `--no-rewrite`, `--discover`.
+- `veto-mcp install --client <name>` (`--print`, `--only`, `--scope`) and
+  `veto-mcp undo` (`--list`). Every client file is backed up before it changes;
+  an untouched file is restored byte for byte, an edited one gets only its
+  server key back.
+- `veto-mcp doctor` (`--json`): Python, config, each server's startup and
+  handshake, the model, ports, file permissions, and ways around the gateway
+  (other MCP servers in a client, client shell tools, shell-like servers).
+- `veto-mcp migrate` and `veto-mcp models download|status`.
+- Keyword (BM25) search until the embedding model is available; the model
+  downloads in the background with progress in the log and search switches to
+  semantic without a restart. Offline, search stays on keywords with a clear
+  message.
+- Single-file config: the policy as a `policies:` section of `gateway.yaml`.
+- `npx -y veto-mcp`: an npm launcher (in `npm/veto-mcp`) that runs the Python
+  package with uvx or pipx.
+
+### Changed
+- **Breaking:** the `mcp-gateway` command is gone; it is `veto-mcp` now.
+  Client configs that ran `mcp-gateway` must be updated (`veto-mcp install
+  --client <name>` does it); `python -m mcp_gateway` is unchanged.
+- `search.allow_download` defaults to `true` (it was `false`, and a missing
+  model stopped the gateway). The checkout's own `config/gateway.yaml` still
+  sets it to `false`.
+- With a `gateway.yaml` but no policy anywhere, every call needs approval
+  (it was a startup error). With no servers, nothing can be called.
+- `audit.path` defaults to `logs/audit.jsonl` next to `gateway.yaml` (it was
+  `../logs/audit.jsonl`); the checkout's config sets the old path explicitly.
+- The Docker image names its config with `MCP_GATEWAY_CONFIG` and its
+  entrypoint is `veto-mcp`.
+
 ### Security
 - The injection scan now reads text as the model will: hidden characters are
   removed, control characters count as spaces and full-width letters are

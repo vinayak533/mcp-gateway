@@ -4,7 +4,9 @@ The agent sees exactly two tools:
 
 ``search_tools(query, limit)``
     Semantic search over every downstream tool the policy does not deny
-    outright. Returns names, descriptions and input schemas.
+    outright. Returns names, descriptions and input schemas. Until the
+    embedding model is in the cache it is keyword (BM25) search, and the
+    model is downloaded in the background if that is allowed.
 ``call_tool(tool, arguments)``
     Runs one of them, after this pipeline (any failure is a denial, and
     every outcome is written to the audit log):
@@ -72,7 +74,13 @@ from mcp_gateway.downstream import (
     ServerUnavailableError,
     ToolNotFoundError,
 )
-from mcp_gateway.index import Embedder, FastEmbedEmbedder, ToolIndex
+from mcp_gateway.index import (
+    Embedder,
+    FastEmbedEmbedder,
+    LexicalIndex,
+    ModelUnavailableError,
+    ToolIndex,
+)
 from mcp_gateway.logging_setup import correlation_id, known_secrets
 from mcp_gateway.policy.engine import PolicyDecision
 from mcp_gateway.policy.store import PolicyStore
@@ -157,7 +165,12 @@ class FoundTool(BaseModel):
     description: str
     input_schema: dict[str, Any]
     policy: Literal["allow", "require_approval"]
-    score: float = Field(description="Cosine similarity to the query (higher is better).")
+    score: float = Field(
+        description=(
+            "How well the tool matches, 0 to 1 (higher is better): cosine similarity with "
+            "semantic search, normalised BM25 while search is matching keywords."
+        )
+    )
     read_only_hint: bool | None = Field(
         None, description="The server's own hint; not verified by the gateway."
     )
@@ -167,6 +180,11 @@ class FoundTool(BaseModel):
 class SearchToolsResult(BaseModel):
     tools: list[FoundTool]
     message: str
+
+
+SearchMode = Literal["semantic", "keyword"]
+EmbedderFactory = Callable[[bool], Embedder]
+"""Makes the embedder; the argument says whether it may download the model."""
 
 
 @dataclass(frozen=True)
@@ -271,9 +289,13 @@ class Gateway:
         loaded: LoadedConfig,
         *,
         embedder: Embedder | None = None,
+        embedder_factory: EmbedderFactory | None = None,
         approvers: Mapping[str, Approver] | None = None,
         audit: AuditLog | None = None,
     ) -> None:
+        """``embedder`` is used as given. Otherwise ``embedder_factory`` (default: the
+        configured FastEmbed model) makes one from the cache, and while it cannot,
+        search matches keywords."""
         self.loaded = loaded
         cfg = loaded.gateway
         self.config = cfg
@@ -291,9 +313,13 @@ class Gateway:
             loaded.policies,
             [s.name for s in cfg.servers],
             on_reload=self._on_policy_reload,
+            loader=loaded.load_policy,
         )
         self._embedder = embedder
-        self.index: ToolIndex | None = None
+        self._embedder_factory = embedder_factory or self._fastembed
+        self.index: ToolIndex | LexicalIndex | None = None
+        self.search_mode: SearchMode = "keyword"
+        self.search_detail = "starting"
         self._approvers: dict[str, Approver] = {}
         if approvers is not None:
             self._approvers.update(approvers)
@@ -323,23 +349,10 @@ class Gateway:
             tg = await stack.enter_async_context(anyio.create_task_group())
             stack.callback(tg.cancel_scope.cancel)
             await stack.enter_async_context(self.manager)
-            if self._embedder is None:
-                search = self.config.search
-                self._embedder = await anyio.to_thread.run_sync(
-                    lambda: FastEmbedEmbedder(
-                        search.model,
-                        model_cache_dir(),
-                        query_prefix=search.query_prefix,
-                        allow_download=search.allow_download,
-                        threads=search.threads,
-                    )
-                )
-            self.index = ToolIndex(
-                self._embedder,
-                min_score=self.config.search.min_score,
-                max_doc_chars=self.config.limits.max_description_chars + 500,
-            )
+            self.index = await self._initial_index()
             await self.refresh()
+            if isinstance(self.index, LexicalIndex) and self.config.search.allow_download:
+                tg.start_soon(self._load_model_in_background)
             if self.config.policy.reload_seconds > 0:
                 tg.start_soon(self.policy.watch, self.config.policy.reload_seconds)
             web = self._approvers.get("web")
@@ -369,6 +382,80 @@ class Gateway:
 
     def _on_tools_changed(self) -> None:
         self._tools_changed.set()
+
+    # -- search index ------------------------------------------------------- #
+    def _fastembed(self, allow_download: bool) -> Embedder:
+        search = self.config.search
+        return FastEmbedEmbedder(
+            search.model,
+            model_cache_dir(),
+            query_prefix=search.query_prefix,
+            allow_download=allow_download,
+            threads=search.threads,
+        )
+
+    def _semantic_index(self, embedder: Embedder) -> ToolIndex:
+        return ToolIndex(
+            embedder,
+            min_score=self.config.search.min_score,
+            max_doc_chars=self.config.limits.max_description_chars + 500,
+        )
+
+    async def _initial_index(self) -> ToolIndex | LexicalIndex:
+        """Semantic search if the model loads from the cache; keyword search if not."""
+        search = self.config.search
+        if self._embedder is None:
+            factory = self._embedder_factory
+            try:
+                self._embedder = await anyio.to_thread.run_sync(lambda: factory(False))
+            except ModelUnavailableError as exc:
+                log.debug("search: %s", exc)
+        if self._embedder is not None:
+            self.search_mode, self.search_detail = "semantic", self._embedder.name
+            return self._semantic_index(self._embedder)
+        if search.allow_download:
+            self.search_detail = f"downloading {search.model}"
+            log.info(
+                "search: the embedding model %s is not downloaded yet; fetching it in the "
+                "background (once). Until it is ready, search matches keywords.",
+                search.model,
+            )
+        else:
+            self.search_detail = "model not downloaded and search.allow_download is false"
+            log.warning(
+                "search: the embedding model %s is not in %s and search.allow_download is "
+                "false, so search matches keywords only. Run `veto-mcp models download` "
+                "for semantic search.",
+                search.model,
+                model_cache_dir(),
+            )
+        return LexicalIndex(max_doc_chars=self.config.limits.max_description_chars + 500)
+
+    async def _load_model_in_background(self) -> None:
+        """Download the model, then switch search from keywords to semantic."""
+        from mcp_gateway.model_cache import OFFLINE_HINT, download_in_background  # noqa: PLC0415
+
+        search = self.config.search
+        factory = self._embedder_factory
+        started = time.perf_counter()
+        try:
+            embedder = await download_in_background(
+                lambda: factory(True), model_cache_dir(), search.model
+            )
+        except ModelUnavailableError as exc:
+            self.search_detail = "the model download failed; keyword search"
+            log.warning("search: %s. %s", exc, OFFLINE_HINT)
+            self.audit.try_write("search.model_unavailable", model=search.model, error=str(exc))
+            return
+        async with self._refresh_lock:
+            index = self._semantic_index(embedder)
+            tools = list(self._visible.values())
+            await anyio.to_thread.run_sync(index.rebuild, tools, self._registry_generation)
+            self._embedder, self.index = embedder, index
+            self.search_mode, self.search_detail = "semantic", embedder.name
+        took = time.perf_counter() - started
+        log.info("search: %s is ready (%.0fs); search is semantic now", search.model, took)
+        self.audit.try_write("search.model_ready", model=search.model, took_s=round(took, 1))
 
     def _on_policy_reload(self, ok: bool, message: str) -> None:
         self.audit.try_write("policy.reload", ok=ok, message=message, version=self.policy.version)
@@ -512,8 +599,24 @@ class Gateway:
                 )
             if tools:
                 message = f"{len(tools)} matching tool(s). Call call_tool with the exact name."
+                if self.search_mode == "keyword":
+                    message += (
+                        " (Keyword search for now: if the tool you need is missing, try the "
+                        "words its name would use.)"
+                    )
+            elif not self.config.servers:
+                message = (
+                    "No tools are configured yet. The user can add MCP servers by running "
+                    "`veto-mcp init` in a terminal."
+                )
             elif not self._visible:
                 message = "No tools are available right now (no downstream server is connected)."
+            elif self.search_mode == "keyword":
+                message = (
+                    "No tool matched. Search is matching keywords for now (the semantic model "
+                    "is not loaded yet): use words that would appear in a tool's name or "
+                    "description, like 'file', 'query' or 'weather'."
+                )
             else:
                 message = (
                     "No tool matched this request well enough. Rephrase it, or ask the user; "
@@ -903,6 +1006,7 @@ class Gateway:
                 for s in self.manager.status()
             ],
             "visible_tools": len(self._visible),
+            "search": {"mode": self.search_mode, "detail": self.search_detail},
             "blocked_changed_tools": sorted(self.changed_tools),
             "policy_version": self.policy.version,
             "pending_approvals": len(self.elicitations),
@@ -1067,7 +1171,7 @@ async def run(loaded: LoadedConfig) -> None:
         server = gateway.build_server()
         serve = loaded.gateway.serve
         log.info(
-            "mcp-gateway %s: serving %d tools over %s",
+            "veto-mcp %s: serving %d tools over %s",
             __version__,
             len(gateway.visible_tools()),
             serve.transport,
@@ -1082,5 +1186,5 @@ async def run(loaded: LoadedConfig) -> None:
             log_config=None,
             access_log=False,
         )
-        log.info("mcp-gateway: listening on http://%s:%d/mcp", serve.host, serve.port)
+        log.info("veto-mcp: listening on http://%s:%d/mcp", serve.host, serve.port)
         await uvicorn.Server(config).serve()

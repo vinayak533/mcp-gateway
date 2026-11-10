@@ -3,7 +3,7 @@
 `config/policies.yaml` decides every call. It is deterministic (no LLM),
 default-deny, and hot-reloaded: save the file and the next call uses it (an
 invalid file is rejected and the previous policy stays in force; check with
-`mcp-gateway --check`).
+`veto-mcp --check`).
 
 ## How a decision is made
 
@@ -153,7 +153,7 @@ Messages out of the system (exfiltration channels) should never be plain
 ## Testing a policy
 
 ```bash
-mcp-gateway --check            # schema and cross-references
+veto-mcp --check               # schema and cross-references
 make test                      # includes the bypass corpus in tests/test_policy.py
 ```
 

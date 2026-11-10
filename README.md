@@ -34,7 +34,56 @@ flowchart LR
 > What it does **not** protect against is in [docs/limitations.md](docs/limitations.md).
 > It is one security layer: keep least privilege on the servers behind it too.
 
-## Quickstart (about 6 minutes, mostly downloads)
+## Quickstart: no clone, no config
+
+Needs Python 3.11+ and [uv](https://docs.astral.sh/uv/) (or pipx).
+
+```bash
+uvx veto-mcp init      # import the MCP servers your clients already use
+uvx veto-mcp doctor    # check the setup, each server, and ways around the gateway
+```
+
+`init` finds the MCP configs of Claude Desktop, Claude Code (`.mcp.json`),
+Cursor, VS Code, Windsurf, Zed and Cline, copies their servers into
+`gateway.yaml`, writes a starter `policies.yaml` in which **every call needs
+your approval**, and offers to make the gateway the only MCP server in each of
+those clients. Each client file is backed up first; `veto-mcp undo` puts it
+back. `--yes` answers every question (for scripts); `--single-file` puts the
+policy inside `gateway.yaml`. Restart the client and you are done.
+
+To add the gateway to one client by hand:
+
+```bash
+uvx veto-mcp install --client claude-desktop          # or claude-code, cursor, vscode, windsurf, zed, cline
+uvx veto-mcp install --client cursor --print          # only show the snippet
+```
+
+The same commands work as `pipx run veto-mcp ...`, and as `npx -y veto-mcp ...`
+for clients that only launch npm packages (a small launcher that runs the
+Python package with uvx or pipx; see [npm/veto-mcp](npm/veto-mcp)).
+
+With no configuration at all, `uvx veto-mcp` still starts: no downstream
+servers, nothing callable, and a message telling the agent to run `init`.
+Search works from the first second: until the embedding model (about 200 MB)
+has downloaded in the background, it matches keywords (BM25), and offline it
+stays that way with a clear message. `veto-mcp models download` fetches the
+model up front, with a progress bar.
+
+A complete `gateway.yaml` can be five lines (with no policy file, every call
+asks for approval):
+
+```yaml
+version: 1
+servers:
+  - name: notes
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+```
+
+> **Not on PyPI or npm yet.** Until the first release, run the same commands
+> from a clone with `uvx --from . veto-mcp init` (or `.venv/bin/veto-mcp`).
+
+## Developing from a clone (about 6 minutes, mostly downloads)
 
 Requires Python 3.11+, [uv](https://docs.astral.sh/uv/), Node 18+ (for the MCP
 Inspector), and git.
@@ -47,10 +96,9 @@ make setup          # Windows: .\make.ps1 setup
 `setup` creates `.venv` with `uv sync` (the exact hashed versions in
 `uv.lock`), installs the MCP Inspector into `node_modules`, installs
 git hooks, and downloads the two BGE models (about 275 MB; bge-small is only
-for `make eval-search`) into
-`.cache/models`. Nothing is installed outside the folder.
-
-Then:
+for `make eval-search`) into `.cache/models`. Nothing is installed outside the
+folder. A checkout uses `config/gateway.yaml` and `config/policies.yaml`, which
+run three example servers.
 
 ```bash
 make check-config   # validate config/gateway.yaml and config/policies.yaml
@@ -63,13 +111,8 @@ then `call_tool` with `{"tool": "files.read_file", "arguments": {"path": "hello.
 Try `{"tool": "sqlite.run_query", "arguments": {"sql": "DELETE FROM notes"}}`
 to see the firewall deny it.
 
-Connect Claude Code:
-
-```bash
-claude mcp add mcp-gateway -- "$PWD/.venv/bin/python" -m mcp_gateway
-```
-
-Claude Desktop, LangGraph and HTTP clients: [docs/agents.md](docs/agents.md).
+Clients, LangGraph and HTTP: [docs/agents.md](docs/agents.md). All setup
+commands: [docs/setup.md](docs/setup.md).
 
 ## What the agent sees
 
@@ -80,16 +123,21 @@ Claude Desktop, LangGraph and HTTP clients: [docs/agents.md](docs/agents.md).
 
 ## Configuration
 
-- [`config/gateway.yaml`](config/gateway.yaml): downstream servers (stdio or
-  Streamable HTTP), search, approval, audit, limits, how the agent connects.
+- `gateway.yaml`: downstream servers (stdio or Streamable HTTP), search,
+  approval, audit, limits, how the agent connects. Only `servers` is needed.
   Reference: [docs/configuration.md](docs/configuration.md).
-- [`config/policies.yaml`](config/policies.yaml): the firewall rules.
-  Guide: [docs/policies.md](docs/policies.md).
+- `policies.yaml` (or a `policies:` section of `gateway.yaml`): the firewall
+  rules. Guide: [docs/policies.md](docs/policies.md).
+
+`init` writes both to your config folder (`%APPDATA%\mcp-gateway`,
+`~/Library/Application Support/mcp-gateway`, `~/.config/mcp-gateway`); a clone
+uses [`config/`](config). Both files carry `version: 1`; `veto-mcp migrate`
+updates older ones.
 
 A bad file stops the gateway with a readable report, never a stack trace:
 
 ```text
-mcp-gateway: invalid configuration in config/gateway.yaml (2 problems):
+veto-mcp: invalid configuration in config/gateway.yaml (2 problems):
   - servers[0] (weather).comand: unknown key (did you mean 'command'?)
   - servers[0] (weather).command: Field required
 ```
@@ -118,6 +166,7 @@ reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
 
 | Task | Linux / macOS | Windows |
 | --- | --- | --- |
+| Check the whole setup | `veto-mcp doctor` | `veto-mcp doctor` |
 | Lint, type-check, test | `make check` | `.\make.ps1 check` |
 | Tests with the coverage gate | `make coverage` | `.\make.ps1 coverage` |
 | Dependency vulnerability scan | `make audit-deps` | `.\make.ps1 audit-deps` |
@@ -139,8 +188,14 @@ mcp-gateway/
 │   ├── approval.py         #   human-in-the-loop approvals (+ approval_web.py)
 │   ├── audit.py            #   JSON audit log with secret redaction
 │   ├── sanitize.py         #   result size limits and injection flags
-│   └── config.py           #   typed configuration (pydantic)
-├── config/                 # default gateway.yaml and policies.yaml
+│   ├── config.py           #   typed configuration (pydantic)
+│   ├── clients.py          #   reading and rewriting MCP client configs
+│   ├── wizard.py           #   init / install / undo
+│   ├── doctor.py           #   veto-mcp doctor
+│   ├── migrate.py          #   schema versions
+│   └── model_cache.py      #   lazy model download with progress
+├── config/                 # the checkout's gateway.yaml and policies.yaml (examples)
+├── npm/veto-mcp/           # `npx veto-mcp` launcher
 ├── examples/               # example downstream servers and client configs
 ├── tests/                  # unit, integration and end-to-end tests
 ├── evals/                  # search-accuracy and agent-flow evaluations
@@ -155,6 +210,7 @@ mcp-gateway/
 | | |
 | --- | --- |
 | [architecture.md](docs/architecture.md) | components and the request flow |
+| [setup.md](docs/setup.md) | init, install, undo, doctor, migrate, models |
 | [configuration.md](docs/configuration.md) | every setting |
 | [policies.md](docs/policies.md) | writing rules, with recipes |
 | [agents.md](docs/agents.md) | Claude Code, Claude Desktop, LangGraph, HTTP |

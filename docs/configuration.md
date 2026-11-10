@@ -1,29 +1,86 @@
 # Configuration
 
-Two YAML files, both validated strictly at startup (unknown keys, wrong types
-and duplicate keys are errors, reported all at once with "did you mean"
+Two YAML documents, both validated strictly at startup (unknown keys, wrong
+types and duplicate keys are errors, reported all at once with "did you mean"
 hints). A bad file stops the gateway with a readable message, never a stack
-trace mid-run. Check them any time with `mcp-gateway --check`.
+trace mid-run. Check them any time with `veto-mcp --check`, or everything,
+servers included, with `veto-mcp doctor`. `veto-mcp init` writes both for you
+([setup.md](setup.md)).
 
-| File | What | Env variable | Default |
-| --- | --- | --- | --- |
-| `gateway.yaml` | servers and every gateway setting | `MCP_GATEWAY_CONFIG` | `<project>/config/gateway.yaml` |
-| `policies.yaml` | firewall rules ([policies.md](policies.md)) | `MCP_GATEWAY_POLICIES` | `<project>/config/policies.yaml` |
+| Document | What | Env variable / flag |
+| --- | --- | --- |
+| `gateway.yaml` | servers and every gateway setting; only `servers` is needed | `MCP_GATEWAY_CONFIG` / `--config` |
+| `policies.yaml` | firewall rules ([policies.md](policies.md)) | `MCP_GATEWAY_POLICIES` / `--policies` |
 
-`<project>` is the source checkout when running from one, otherwise the current
-directory (an installed wheel, the Docker image's `/app`). The CLI flags
-`--config` and `--policies` win over the environment.
+### Where they are found
+
+`gateway.yaml`: the path given (flag, then environment); else
+`config/gateway.yaml` when running from a source checkout; else your config
+folder (`%APPDATA%\mcp-gateway`, `~/Library/Application Support/mcp-gateway`,
+`$XDG_CONFIG_HOME/mcp-gateway`, or `$MCP_GATEWAY_HOME`); else none, and the
+gateway runs with built-in defaults and **no servers**.
+
+The policy: the path given; else a `policies:` section inside `gateway.yaml`
+(the single-file form); else `policies.yaml` next to `gateway.yaml`; else none.
+**With no policy, every call needs a person's approval**: the gateway uses one
+`<server>.*: require_approval` rule per server. Approvals fail closed (no way
+to ask, or no answer in time, is a denial), so this is still default-deny, just
+usable from the first minute. A policy both in a section and in a file is an
+error, never a merge.
+
+The current directory is never searched: MCP clients start servers inside
+your project, and a cloned repository must not be able to supply the commands
+the gateway runs or the policy it enforces.
+
+### Smallest config
+
+```yaml
+version: 1
+servers:
+  - name: notes
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+```
+
+### Single file
+
+```yaml
+version: 1
+servers:
+  - name: notes
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+policies:
+  rules:
+    - tool: notes.read_text_file
+      decision: allow
+    - tool: notes.*
+      decision: require_approval
+```
+
+The `policies:` section follows exactly the rules of `policies.yaml`: no
+`${VAR}` interpolation, no environment overrides, hot reload when the file
+changes (only the policy is re-read; server changes need a restart).
+
+### Versions
+
+Both documents carry `version: 1` (a missing `version` is read as 1). A file
+with another number is refused with what to do: `veto-mcp migrate` for an
+older one, "upgrade veto-mcp" for a newer one. `migrate` keeps comments and
+writes a `.bak-<time>` copy first ([setup.md](setup.md#migrate)).
 
 ## Process settings
 
 | Variable | Effect |
 | --- | --- |
 | `MCP_GATEWAY_LOG_LEVEL` (or `--log-level`) | `DEBUG`, `INFO` (default), `WARNING`, `ERROR`, `CRITICAL`. Logs go to stderr. |
-| `FASTEMBED_CACHE_PATH` | model cache (default `<project>/.cache/models`; relative paths resolve against `<project>`) |
+| `MCP_GATEWAY_HOME` | one folder for config, state (`state/`: audit log, client backups) and cache (`cache/`) |
+| `FASTEMBED_CACHE_PATH` | model cache (default: `.cache/models` in a checkout, else the user cache folder; see [setup.md](setup.md#where-files-live)) |
 | `MCP_GATEWAY__<KEY>__<KEY>` | override any `gateway.yaml` value, servers by name: `MCP_GATEWAY__SERVERS__WEATHER__ENABLED=false`, `MCP_GATEWAY__SEARCH__MIN_SCORE=0.5` |
 
-`policies.yaml` has **no** environment overrides on purpose, so an environment
-variable can never loosen the firewall.
+The policy has **no** environment overrides on purpose (in its own file or as
+a section of `gateway.yaml`), so an environment variable can never loosen the
+firewall.
 
 Strings in `gateway.yaml` may use `${VAR}` or `${VAR:-default}` (use this for
 secrets instead of writing them in the file); `$$` is a literal `$`.
@@ -76,7 +133,7 @@ and masked if they appear in a log line or the audit log.
 | `query_prefix` | BGE's retrieval instruction | prepended to queries (not documents) |
 | `min_score` | `0.45` | cosine similarity floor; below it, "no good match" |
 | `default_limit` / `max_limit` | `5` / `10` | results per `search_tools` call |
-| `allow_download` | `false` | download a missing model at startup instead of failing |
+| `allow_download` | `true` | download a missing model in the background (once; cached). Until it is there, and always when this is `false`, search matches keywords (BM25) |
 | `threads` | ONNX default | CPU threads for embedding |
 
 The defaults were chosen from measurements; see [search-eval.md](search-eval.md)
@@ -109,13 +166,14 @@ Which method to use:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `path` | `../logs/audit.jsonl` | relative to `gateway.yaml` |
+| `path` | `logs/audit.jsonl` | relative to `gateway.yaml`'s folder (with no `gateway.yaml`, to the state folder) |
 | `max_bytes` | `10485760` | rotate at this size |
 | `backup_count` | `5` | rotated files kept (`audit.jsonl.1` is the newest) |
 | `max_value_chars` | `256` | longer argument values are cut, with their sha256 |
 
 Audit entries (`event` field): `gateway.start`, `gateway.stop`, `search`,
 `forward`, `call`, `approval.requested`, `approval.expired`, `policy.reload`,
+`search.model_ready`, `search.model_unavailable` (the background model download),
 `tool.definition_changed`, `tool.rejected` (a downstream tool that is not
 offered at all: unsafe name, oversized or over-deep schema, hidden characters
 in a property name; once per tool and reason). A `call` entry has `correlation_id`, `session`,

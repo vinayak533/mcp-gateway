@@ -246,6 +246,7 @@ async def test_policy_hot_reload(examples: LoadedConfig) -> None:
     async with gateway(examples) as gw, Client(gw.build_server()) as client:
         assert not (await call(client, "weather.get_weather", {"city": "Paris"})).is_error
         path = examples.settings.policies
+        assert path is not None
         path.write_text(
             path.read_text(encoding="utf-8")
             .replace(

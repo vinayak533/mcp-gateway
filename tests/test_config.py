@@ -530,10 +530,11 @@ def test_http_serving_needs_a_token_and_loopback(tmp_path: Path) -> None:
 
 def test_new_sections_have_safe_defaults(tmp_path: Path) -> None:
     cfg = gateway(tmp_path, MINIMAL)
-    assert cfg.search.allow_download is False
+    # Downloading is on by default; until the model is there, search matches keywords.
+    assert cfg.search.allow_download is True
     assert cfg.security.pin_tool_definitions is True
     assert cfg.serve.transport == "stdio"
-    assert cfg.audit.path == (tmp_path / ".." / "logs" / "audit.jsonl").resolve()
+    assert cfg.audit.path == (tmp_path / "logs" / "audit.jsonl").resolve()
     assert "web" not in cfg.approval.methods
     bad = MINIMAL + "approval:\n  web: {host: 0.0.0.0}\n"
     assert "loopback" in gateway_error(tmp_path, bad)

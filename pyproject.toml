@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mcp-gateway"
+name = "veto-mcp"
 version = "0.1.0"
 description = "A local MCP security gateway: semantic tool search, a default-deny policy firewall, human approvals, and an audit log."
 readme = "README.md"
@@ -57,8 +57,13 @@ dev = [
     "uv>=0.13.7,<0.14",
 ]
 
+[project.urls]
+Homepage = "https://github.com/vinayak533/mcp-gateway"
+
 [project.scripts]
-mcp-gateway = "mcp_gateway.__main__:main"
+# `uvx veto-mcp` and `pipx run veto-mcp` run the command named after the
+# distribution. `python -m mcp_gateway` runs the same entry point.
+veto-mcp = "mcp_gateway.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_gateway"]
@@ -95,6 +100,10 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Policy checks are flat lists of "if bad: return reason"; splitting them hides the order.
 "src/mcp_gateway/policy/*.py" = ["PLR0911", "PLR0912"]
+# Client-config converters and the init/doctor flows are flat sequences of
+# "if this shape: handle it"; splitting them up hides the order.
+"src/mcp_gateway/clients.py" = ["PLR0911", "PLR0912"]
+"src/mcp_gateway/wizard.py" = ["PLR0912", "PLR0915"]
 "tests/**" = [
     "S101",     # assert is how pytest works
     "PLR2004",  # magic values are fine in tests

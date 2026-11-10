@@ -1,9 +1,11 @@
 """Typed, validated configuration.
 
-Two YAML files configure the gateway:
+Two documents configure the gateway:
 
-* ``config/gateway.yaml``: the downstream MCP servers (:class:`GatewayConfig`)
-* ``config/policies.yaml``: the firewall rules (:class:`~mcp_gateway.policy.models.PolicyConfig`)
+* ``gateway.yaml``: the downstream MCP servers (:class:`GatewayConfig`)
+* ``policies.yaml``: the firewall rules (:class:`~mcp_gateway.policy.models.PolicyConfig`),
+  or the same document under a ``policies:`` key inside ``gateway.yaml``
+  (the single-file form).
 
 Loading is strict and happens once, at startup. Unknown keys, wrong types,
 duplicate YAML keys and references to undefined servers all raise
@@ -11,10 +13,27 @@ duplicate YAML keys and references to undefined servers all raise
 values. Nothing is half-loaded: either the whole config is valid or the
 gateway does not start.
 
+Where the files are found (:func:`load_config`)
+------------------------------------------------
+``gateway.yaml``: the path given (flag or ``MCP_GATEWAY_CONFIG``); else
+``config/gateway.yaml`` when running from a source checkout; else the user's
+config folder (:func:`mcp_gateway.paths.config_dir`); else none, and the
+gateway runs with built-in defaults: no downstream servers.
+
+Policy: the path given (flag or ``MCP_GATEWAY_POLICIES``); else the
+``policies:`` section of ``gateway.yaml``; else ``policies.yaml`` next to
+``gateway.yaml``; else none, and **every call needs a person's approval**
+(:func:`implicit_policy`; with no servers, nothing can be called at all). Two
+policies for one gateway (a section and a file) is an error, never a merge.
+
+The current directory is never searched: see :mod:`mcp_gateway.paths`.
+
 Environment variables
 ---------------------
 ``MCP_GATEWAY_CONFIG`` / ``MCP_GATEWAY_POLICIES``
-    Paths to the two files (defaults: ``<project>/config/*.yaml``).
+    Paths to the two files.
+``MCP_GATEWAY_HOME``
+    One folder for the user-level config, state and cache.
 ``MCP_GATEWAY_LOG_LEVEL``
     ``DEBUG``, ``INFO`` (default), ``WARNING``, ``ERROR`` or ``CRITICAL``.
 ``MCP_GATEWAY__<KEY>__<KEY>...``
@@ -22,8 +41,9 @@ Environment variables
     ``MCP_GATEWAY__SERVERS__WEATHER__ENABLED=false`` or
     ``MCP_GATEWAY__DEFAULTS__TIMEOUTS__CALL_SECONDS=10``. Values are parsed as
     YAML scalars (``false``, ``10``), except under ``env`` / ``headers`` where
-    they stay strings. policies.yaml deliberately has **no** environment
-    overrides, so an environment variable cannot loosen the firewall.
+    they stay strings. The policy deliberately has **no** environment
+    overrides and no ``${VAR}`` interpolation, in its own file or as a section
+    of gateway.yaml, so an environment variable cannot loosen the firewall.
 ``${VAR}`` / ``${VAR:-default}`` inside gateway.yaml strings
     Replaced with the environment variable (use this for secrets rather than
     writing them into the file). ``$$`` is a literal ``$``. ``${GATEWAY_PYTHON}``
@@ -58,6 +78,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from mcp_gateway import paths
 from mcp_gateway.policy.models import (
     ArgumentConstraint,
     PathRule,
@@ -85,8 +106,10 @@ def _project_root() -> Path:
 
 
 PROJECT_ROOT = _project_root()
-DEFAULT_MODEL_CACHE = PROJECT_ROOT / ".cache" / "models"
-DEFAULT_CONFIG_DIR = PROJECT_ROOT / "config"
+CONFIG_VERSION = 1
+GATEWAY_FILE = "gateway.yaml"
+POLICY_FILE = "policies.yaml"
+INLINE_POLICY_KEY = "policies"
 
 ENV_PREFIX = "MCP_GATEWAY_"
 OVERRIDE_PREFIX = "MCP_GATEWAY__"
@@ -99,15 +122,18 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 def model_cache_dir() -> Path:
     """Directory FastEmbed must use for model weights (pass as ``cache_dir=``).
 
-    Honours ``FASTEMBED_CACHE_PATH`` when set, otherwise the project-local
-    ``.cache/models``. Relative paths resolve against the project root so the
-    result does not depend on the current working directory.
+    Honours ``FASTEMBED_CACHE_PATH`` when set (relative paths resolve against
+    the project root). Otherwise ``.cache/models`` inside a source checkout, or
+    the user's cache folder for an installed gateway.
     """
     raw = os.environ.get("FASTEMBED_CACHE_PATH")
-    if not raw:
-        return DEFAULT_MODEL_CACHE
-    path = Path(raw)
-    return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+    if raw:
+        path = Path(raw)
+        return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+    checkout = paths.source_root()
+    if checkout is not None:
+        return checkout / ".cache" / "models"
+    return paths.cache_dir() / "models"
 
 
 # --------------------------------------------------------------------------- #
@@ -321,10 +347,12 @@ class SearchSettings(_Strict):
     default_limit: Annotated[int, Field(ge=1, le=50)] = 5
     max_limit: Annotated[int, Field(ge=1, le=50)] = 10
     allow_download: bool = Field(
-        False,
+        True,
         description=(
-            "Download the model at startup if it is not cached. Off by default so the gateway "
-            "never reaches the network on its own; run `make models` once instead."
+            "Download the model in the background the first time it is needed (once; it is "
+            "cached). Until it is there, search matches keywords instead. Set to false and "
+            "the gateway never reaches the network on its own: keyword search only, unless "
+            "the model is already in the cache."
         ),
     )
     threads: Annotated[int, Field(ge=1)] | None = None
@@ -379,8 +407,11 @@ class AuditSettings(_Strict):
     """Structured JSON audit log (Phase 9)."""
 
     path: Path = Field(
-        Path("../logs/audit.jsonl"),
-        description="Relative paths resolve against gateway.yaml.",
+        Path("logs/audit.jsonl"),
+        description=(
+            "Relative paths resolve against gateway.yaml's folder (with no gateway.yaml, "
+            "against the user's state folder)."
+        ),
         validate_default=True,  # so the default resolves against gateway.yaml too, not the cwd
     )
     max_bytes: Annotated[int, Field(ge=1024)] = 10 * 1024 * 1024
@@ -503,8 +534,11 @@ class GatewayConfig(_Strict):
 class RuntimeSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore", frozen=True)
 
-    config: Path = DEFAULT_CONFIG_DIR / "gateway.yaml"
-    policies: Path = DEFAULT_CONFIG_DIR / "policies.yaml"
+    config: Path | None = None
+    """gateway.yaml, if one was named or found (see :func:`load_config`)."""
+    policies: Path | None = None
+    """The policy file, if one was named or found. With the single-file form
+    this is gateway.yaml itself."""
     log_level: LogLevel = "INFO"
 
     @field_validator("log_level", mode="before")
@@ -763,54 +797,215 @@ def _loc_problems(problems: list[tuple[Loc, str]], data: Any) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Public loaders
 # --------------------------------------------------------------------------- #
+def check_version(path: Path, data: Mapping[str, Any], where: str = "") -> None:
+    """Refuse a file written for another schema version, with what to do about it."""
+    version = data.get("version", CONFIG_VERSION)
+    if version == CONFIG_VERSION and not isinstance(version, bool):
+        return
+    key = f"{where}version"
+    if isinstance(version, int) and not isinstance(version, bool) and version > CONFIG_VERSION:
+        raise ConfigError(
+            path,
+            [
+                f"{key}: this file is version {version}, but this veto-mcp reads version "
+                f"{CONFIG_VERSION}; upgrade veto-mcp"
+            ],
+        )
+    raise ConfigError(
+        path, [f"{key}: must be {CONFIG_VERSION} (run `veto-mcp migrate` to update the file)"]
+    )
+
+
+def _validate_gateway(data: dict[str, Any], source: Path | str, base_dir: Path) -> GatewayConfig:
+    try:
+        return GatewayConfig.model_validate(data, context={"base_dir": base_dir})
+    except ValidationError as exc:
+        raise ConfigError(source, _format_problems(exc, data)) from None
+
+
+def _gateway_data(
+    raw: dict[str, Any], source: Path | str, env: Mapping[str, str]
+) -> dict[str, Any]:
+    """Interpolate ``${VAR}`` and apply ``MCP_GATEWAY__`` overrides to a gateway document.
+
+    The ``policies:`` section, if any, is taken out first: the policy is never
+    interpolated or overridden from the environment.
+    """
+    raw = {k: v for k, v in raw.items() if k != INLINE_POLICY_KEY}
+    pre: list[tuple[Loc, str]] = []
+    data: dict[str, Any] = _interpolate(raw, env, (), pre)
+    _apply_overrides(data, env, pre)
+    if INLINE_POLICY_KEY in data:  # only an override can have put it back
+        del data[INLINE_POLICY_KEY]
+        pre.append(
+            ((), f"{OVERRIDE_PREFIX}POLICIES__...: the policy cannot be set from the environment")
+        )
+    if pre:
+        raise ConfigError(source, _loc_problems(pre, data))
+    return data
+
+
 def load_gateway_config(path: Path, env: Mapping[str, str] | None = None) -> GatewayConfig:
     """Read, interpolate, override and validate gateway.yaml."""
     env = os.environ if env is None else env
     raw = _read_yaml(path, "gateway config", f"{ENV_PREFIX}CONFIG")
-    pre: list[tuple[Loc, str]] = []
-    data = _interpolate(raw, env, (), pre)
-    _apply_overrides(data, env, pre)
-    if pre:
-        raise ConfigError(path, _loc_problems(pre, data))
+    check_version(path, raw)
+    return _validate_gateway(_gateway_data(raw, path, env), path, path.resolve().parent)
+
+
+def builtin_gateway_config(env: Mapping[str, str] | None = None) -> GatewayConfig:
+    """The configuration used when there is no gateway.yaml: no downstream servers.
+
+    Everything is a default; ``MCP_GATEWAY__`` overrides still apply. Relative
+    paths (the audit log) resolve against the user's state folder.
+    """
+    env = os.environ if env is None else env
+    data = _gateway_data({}, "built-in defaults", env)
+    return _validate_gateway(data, "built-in defaults", paths.state_dir(env))
+
+
+def _validate_policy(data: dict[str, Any], path: Path, where: str = "") -> PolicyConfig:
+    check_version(path, data, where)
     try:
-        return GatewayConfig.model_validate(data, context={"base_dir": path.resolve().parent})
+        return PolicyConfig.model_validate(data, context={"base_dir": path.resolve().parent})
     except ValidationError as exc:
-        raise ConfigError(path, _format_problems(exc, data)) from None
+        problems = _format_problems(exc, data)
+        raise ConfigError(path, [f"{where}{p}" for p in problems]) from None
 
 
 def load_policy_config(path: Path) -> PolicyConfig:
     """Read and validate policies.yaml. No interpolation, no env overrides (by design)."""
-    data = _read_yaml(path, "policy", f"{ENV_PREFIX}POLICIES")
-    try:
-        return PolicyConfig.model_validate(data, context={"base_dir": path.resolve().parent})
-    except ValidationError as exc:
-        raise ConfigError(path, _format_problems(exc, data)) from None
+    return _validate_policy(_read_yaml(path, "policy", f"{ENV_PREFIX}POLICIES"), path)
+
+
+def has_inline_policy(path: Path) -> bool:
+    """Whether gateway.yaml carries its policy in a ``policies:`` section."""
+    return INLINE_POLICY_KEY in _read_yaml(path, "gateway config", f"{ENV_PREFIX}CONFIG")
+
+
+def load_inline_policy(path: Path) -> PolicyConfig:
+    """Read and validate the ``policies:`` section of gateway.yaml (the single-file form).
+
+    Same rules as policies.yaml: no interpolation, no env overrides. A missing
+    section is an error, not an empty policy, so a hot reload that finds it
+    gone keeps the previous policy.
+    """
+    raw = _read_yaml(path, "gateway config", f"{ENV_PREFIX}CONFIG")
+    if INLINE_POLICY_KEY not in raw:
+        raise ConfigError(path, [f"there is no `{INLINE_POLICY_KEY}:` section"])
+    section = raw[INLINE_POLICY_KEY]
+    if not isinstance(section, dict):
+        raise ConfigError(path, [f"{INLINE_POLICY_KEY}: must be a mapping (key: value pairs)"])
+    return _validate_policy(section, path, f"{INLINE_POLICY_KEY}.")
+
+
+PolicySource = Literal["file", "inline", "none"]
+
+IMPLICIT_POLICY_REASON = (
+    "No policy is configured, so every call needs a person's approval "
+    "(write policies.yaml to allow tools without asking)"
+)
+
+
+def implicit_policy(gateway: GatewayConfig) -> PolicyConfig:
+    """The policy used when none is configured: every call needs a person's approval.
+
+    One ``<server>.*: require_approval`` rule per configured server. Nothing
+    runs without a human yes, and approvals fail closed (no way to ask, or no
+    answer in time, is a denial), so this is still default-deny; it is just
+    usable from the first minute. With no servers it has no rules: deny all.
+    """
+    rules = [
+        ToolRule(tool=f"{s.name}.*", decision="require_approval", reason=IMPLICIT_POLICY_REASON)
+        for s in gateway.servers
+    ]
+    return PolicyConfig(rules=rules)
 
 
 @dataclass(frozen=True)
 class LoadedConfig:
     settings: RuntimeSettings
+    """Paths as resolved: ``config`` is the gateway.yaml in use (``None``: built-in
+    defaults), ``policies`` the file the policy came from (``None``: no policy)."""
     gateway: GatewayConfig
     policies: PolicyConfig
+    policy_source: PolicySource = "file"
+
+    def load_policy(self) -> PolicyConfig:
+        """Read the policy again from where it came from (for hot reload)."""
+        path = self.settings.policies
+        if path is None:
+            return implicit_policy(self.gateway)
+        return (
+            load_inline_policy(path) if self.policy_source == "inline" else load_policy_config(path)
+        )
+
+
+def find_gateway_file(env: Mapping[str, str] | None = None) -> Path | None:
+    """The gateway.yaml used when none is named: the checkout's, then the user's."""
+    checkout = paths.source_root()
+    candidates = [checkout / "config" / GATEWAY_FILE] if checkout is not None else []
+    candidates.append(paths.config_dir(env) / GATEWAY_FILE)
+    return next((p for p in candidates if p.is_file()), None)
 
 
 def load_config(
     settings: RuntimeSettings | None = None, env: Mapping[str, str] | None = None
 ) -> LoadedConfig:
-    """Load and cross-check everything the gateway needs. Raises :class:`ConfigError`."""
+    """Find, load and cross-check everything the gateway needs. Raises :class:`ConfigError`.
+
+    See the module docstring for where the files are looked for. With nothing
+    to find, the result is a gateway with no downstream servers and a policy
+    that denies every call. With a gateway.yaml but no policy anywhere, every
+    call needs approval (:func:`implicit_policy`).
+    """
     settings = settings or load_runtime_settings()
-    gateway = load_gateway_config(settings.config, env)
-    policies = load_policy_config(settings.policies)
+    env = os.environ if env is None else env
+
+    config_path = settings.config or find_gateway_file(env)
+    if config_path is None:
+        gateway = builtin_gateway_config(env)
+        inline = False
+    else:
+        gateway = load_gateway_config(config_path, env)
+        inline = has_inline_policy(config_path)
+
+    sibling = config_path.parent / POLICY_FILE if config_path is not None else None
+    separate = settings.policies or (sibling if sibling is not None and sibling.is_file() else None)
+    source: PolicySource
+    policy_path: Path | None
+    if inline and separate is not None:
+        assert config_path is not None  # noqa: S101 - inline implies a file
+        raise ConfigError(
+            config_path,
+            [
+                f"the policy is defined twice: in the `{INLINE_POLICY_KEY}:` section here and in "
+                f"{separate}. Keep one (two policies are never merged)"
+            ],
+        )
+    if inline:
+        assert config_path is not None  # noqa: S101
+        source, policy_path = "inline", config_path
+        policies = load_inline_policy(config_path)
+    elif separate is not None:
+        source, policy_path = "file", separate
+        policies = load_policy_config(separate)
+    else:
+        source, policy_path = "none", None
+        policies = implicit_policy(gateway)
 
     names = {s.name for s in gateway.servers}
+    config_name = config_path.name if config_path is not None else "the built-in defaults"
+    prefix = f"{INLINE_POLICY_KEY}." if inline else ""
     unknown = [
-        f"rules[{i}] ({rule.tool}): server {rule.server!r} is not defined in {settings.config.name}"
+        f"{prefix}rules[{i}] ({rule.tool}): server {rule.server!r} is not defined in {config_name}"
         for i, rule in enumerate(policies.rules)
         if rule.server not in names
     ]
     if unknown:
-        raise ConfigError(settings.policies, unknown)
-    return LoadedConfig(settings=settings, gateway=gateway, policies=policies)
+        raise ConfigError(policy_path or config_name, unknown)
+    resolved = settings.model_copy(update={"config": config_path, "policies": policy_path})
+    return LoadedConfig(settings=resolved, gateway=gateway, policies=policies, policy_source=source)
 
 
 def iter_secret_values(config: GatewayConfig) -> Iterator[str]:

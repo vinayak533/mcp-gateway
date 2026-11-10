@@ -226,58 +226,77 @@ Python 3.11 and 3.12: CI only, **NOT VERIFIED HERE**.
 
 ## Phase 1: Zero-friction install and setup
 
-Status: **not started** (waiting for the Phase 0.5 review).
+Status: **built and committed on `feat/zero-friction-setup`, waiting for review** (2026-11-11). Not published.
+Docs: [docs/setup.md](docs/setup.md).
 
 **Run with no clone and no config**
 
-- [ ] Rename the distribution to `veto-mcp` (command stays `mcp-gateway`)
-- [ ] `uvx veto-mcp` runs the server with a safe default (deny-all policy plus approval prompts)
-- [ ] `pipx run veto-mcp` does the same
-- [ ] Packaged default config: no `gateway.yaml` needed to start
-- [ ] `npx -y veto-mcp` launcher that delegates to the Python package, or a written reason why not
+- [x] Distribution renamed to `veto-mcp`, and so is the command. Decision 1 said the command stays `mcp-gateway`, but `uvx veto-mcp` / `pipx run veto-mcp` run the command named after the package; on review (2026-11-11) the `mcp-gateway` alias was dropped, so there is one command. Client configs that ran `mcp-gateway` must switch to `veto-mcp` (or `python -m mcp_gateway`, unchanged); `init` still recognises old `mcp-gateway` entries as the gateway
+- [x] `uvx veto-mcp` serves with no config: verified with the built wheel (`uvx --from dist/veto_mcp-0.1.0-py3-none-any.whl veto-mcp`) from an empty `MCP_GATEWAY_HOME`, driven over stdio by an MCP client: two tools, `search.mode: keyword`, "No tools are configured yet ... run `veto-mcp init`"
+- [x] `pipx run veto-mcp` does the same (verified with `pipx run --spec <wheel> veto-mcp --check`, pipx itself run via uvx with a scratch `PIPX_HOME`)
+- [x] No `gateway.yaml` needed: built-in defaults, no servers, deny all. With a `gateway.yaml` and no policy, every call needs approval (one `<server>.*: require_approval` rule per server; approvals fail closed)
+- [x] `npx -y veto-mcp`: `npm/veto-mcp`, a dependency-free launcher that runs `uvx --from veto-mcp==<version> veto-mcp` (or `pipx run --spec ...`). Verified with node 24: `--version`, exit code 2 passed through, a full MCP session over stdio through it, and exit 127 with install advice when neither uv nor pipx is on PATH. Why it is only a launcher: [docs/setup.md](docs/setup.md#why-the-npm-package-is-only-a-launcher)
 
 **`init`**
 
-- [ ] Detects existing MCP configs: Claude Desktop, Claude Code (`.mcp.json`), Cursor, VS Code, Windsurf, Zed, Cline
-- [ ] Imports their downstream servers into `gateway.yaml`
-- [ ] Generates a starter `policies.yaml`
-- [ ] Offers to rewrite the client config so the gateway is the only MCP entry, with a backup
-- [ ] `undo` restores the backup
-- [ ] Interactive mode and `--yes`
+- [x] Detects Claude Desktop, Claude Code (`.mcp.json` and `~/.claude.json`), Cursor, VS Code, Windsurf, Zed, Cline (user and project files; JSONC read)
+- [x] Imports their servers into `gateway.yaml` (names normalised, duplicates merged, `$` syntax translated per client, SSE / extension servers reported with the reason)
+- [x] Generates a starter policy: default deny, every server `require_approval`; `--discover` lists each server's tools as commented-out rules
+- [x] Offers to make the gateway the only MCP entry, with a backup; servers that could not be imported are named in the question
+- [x] `undo` restores the backup (byte for byte if untouched; only the server key if edited since)
+- [x] Interactive mode and `--yes` (without a terminal and without `--yes`, it stops and says to pass `--yes`)
 
 **`install`**
 
-- [ ] `install --client <name>` writes the right config for each client
-- [ ] `--print` only shows the snippet
+- [x] `install --client <name>` for all seven clients, in each one's own shape (`mcpServers`, `servers` with `type`, Zed `context_servers` with `source: custom`)
+- [x] `--print` only shows the snippet; `--only` makes it the only entry; `--scope user|project`
+- [x] From inside a throwaway uvx / pipx run it writes `uvx veto-mcp` / `pipx run veto-mcp`, not the temporary interpreter (both verified)
 
 **`doctor`**
 
-- [ ] Python version
-- [ ] Config validity
-- [ ] Each downstream server starts and completes the handshake
-- [ ] Model availability
-- [ ] Port conflicts
-- [ ] File permissions
-- [ ] Bypass check: other MCP servers or shell access available to the agent
-- [ ] Human-readable output, and `--json`
+- [x] Python version
+- [x] Config validity (the full error report), checking the file the clients actually start the gateway with
+- [x] Each downstream server starts and completes the handshake (verified against the real `@modelcontextprotocol/server-github` via npx: 26 tools; and an unreachable HTTP server: fail)
+- [x] Model availability
+- [x] Port conflicts (Streamable HTTP and web-approval ports)
+- [x] File permissions (audit folder writable; group/other-writable config on POSIX. **Windows ACLs are not checked**, and the report says so)
+- [x] Bypass: other MCP servers in a client next to the gateway, no client using the gateway, client shell tools (Claude Code: cleared when `Bash` is denied in its settings), shell-like downstream servers, allowed shell-like tools
+- [x] Human-readable output, and `--json`
 
 **First-run friction**
 
-- [ ] Lazy model download with a progress indicator (on stderr), cached
-- [ ] Clear offline message
-- [ ] Lexical (BM25) search until the model is available
+- [x] Lazy model download in a background thread, cached; progress in the log every 5 s, and a bar for `veto-mcp models download` on a terminal. Verified end to end with `bge-small` into an empty cache: keyword search at once, "search is semantic now" after the download, then an approved call. Progress also counts the `hf_xet` staging folder, without which it showed 0% until the end (found in that run)
+- [x] Clear offline message (and the `search.model_unavailable` audit event); the next start tries again
+- [x] Lexical (BM25) search until the model is available. Query words that no tool contains do not count, so "weather in Paris" finds the weather tool (found in the same run)
 
 **Config**
 
-- [ ] Single-file config option
-- [ ] A 5-line `gateway.yaml` works
-- [ ] `version: 1` in the schema
-- [ ] `migrate` command
+- [x] Single-file config (`policies:` section; same no-interpolation / no-override rules as `policies.yaml`; hot reload)
+- [x] A 5-line `gateway.yaml` works (test, and the end-to-end run above)
+- [x] `version: 1` in both schemas, with messages that say `migrate` or "upgrade veto-mcp"
+- [x] `migrate` command (keeps comments, `.bak-<time>` backup, `--dry-run`)
 
 **Phase exit**
 
-- [ ] Tests, mypy --strict, ruff, pip-audit pass, output recorded here
-- [ ] Security model unchanged (stdout test, fail-closed tests, audit-first test still pass)
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests + coverage | `.venv\Scripts\pytest.exe -q --cov` | `448 passed, 3 skipped in 145.50s`; package 86% (new CLI modules are partly covered through subprocesses, which coverage does not count) |
+| Coverage gate | `coverage report --include=*/policy/*,*/server.py --fail-under=85` | **93%**; passed |
+| Types | `.venv\Scripts\mypy.exe --strict` | `Success: no issues found in 54 source files` |
+| Lint | `.venv\Scripts\ruff.exe check .` | `All checks passed!` |
+| Format | `.venv\Scripts\ruff.exe format --check .` | `73 files already formatted` |
+| Dependencies | `pip-audit --strict --require-hashes -r requirements.lock` | `No known vulnerabilities found` |
+| Lock | `uv lock --check` | `Resolved 103 packages`, exit 0 (re-locked once for the rename; no pin changed) |
+
+- [x] Security model unchanged: the stdout, fail-closed and audit-first tests all pass unmodified. Two deliberate changes to review: (1) no policy file now means approval for every call instead of a startup error; (2) the default `search.allow_download` is now `true`, so an installed gateway contacts huggingface.co once on first start (`false` restores the old behaviour)
+
+**NOT VERIFIED HERE**
+
+- Publishing: `veto-mcp` is not on PyPI or npm yet; every uvx / pipx / npx run above used the locally built wheel. The README says so
+- A real client picking up a rewritten config (Claude Desktop, Cursor, ...): only the files were checked
+- macOS and Linux client paths: covered by unit tests with fake homes, not run on those systems
+- Docker image and the release workflow changes: no Docker here; GitHub-only
+- Python 3.11 / 3.12: CI only
 
 ---
 

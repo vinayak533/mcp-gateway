@@ -1,0 +1,28 @@
+{
+  "name": "veto-mcp",
+  "version": "0.1.0",
+  "description": "Launcher for the veto-mcp MCP security gateway (a Python package): runs it with uvx or pipx.",
+  "license": "MIT",
+  "bin": {
+    "veto-mcp": "bin/veto-mcp.js"
+  },
+  "files": [
+    "bin/veto-mcp.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "gateway",
+    "firewall"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vinayak533/mcp-gateway.git",
+    "directory": "npm/veto-mcp"
+  }
+}

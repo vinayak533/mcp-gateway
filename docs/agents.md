@@ -21,6 +21,13 @@ You should see the two tools, ranked search results with a `policy` field, the
 file contents, and (for `{"tool": "sqlite.run_query", "arguments": {"sql": "DELETE FROM notes"}}`)
 a denial that names the rule.
 
+## The quick way
+
+`veto-mcp init` imports your existing servers and rewrites each client's
+config for you; `veto-mcp install --client <name>` adds the gateway to one
+client (`--print` shows the snippet instead). See [setup.md](setup.md). The
+sections below are the manual equivalents.
+
 ## 2. Claude Code
 
 From the project folder (use the absolute path of the project's interpreter):

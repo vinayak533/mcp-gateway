@@ -42,7 +42,8 @@ def test_entry_point_keeps_stdout_clean() -> None:
     """`python -m mcp_gateway` must print nothing to stdout (it is the MCP channel).
 
     stdin is closed at once, so the gateway starts (servers, model), sees EOF and
-    exits. Without a cached model it exits 3 with a message: still nothing on stdout.
+    exits. Without a cached model it searches by keyword: still nothing on stdout.
+    (3 is a startup failure, such as a port that cannot be bound.)
     """
     proc = subprocess.run(
         [sys.executable, "-m", "mcp_gateway"],
@@ -54,7 +55,7 @@ def test_entry_point_keeps_stdout_clean() -> None:
     )
     assert proc.stdout == ""
     assert proc.returncode in (0, 3), proc.stderr
-    assert "mcp-gateway" in proc.stderr
+    assert "veto-mcp" in proc.stderr
 
 
 @pytest.mark.model
