@@ -16,6 +16,19 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **Prompt injection is mitigated, not solved.** The gateway limits what an
   injected agent can do and flags suspicious text, but cannot stop an LLM from
   being persuaded. Detection is a pattern heuristic and misses novel phrasing.
+  It reads through hidden characters, terminal escapes and full-width letters,
+  but not through look-alike letters from other alphabets, other languages, or
+  encodings such as base64.
+- **Results keep zero-width characters.** Emoji sequences and several scripts
+  need them, so only terminal escapes, control characters, bidi overrides and
+  Unicode tag characters are removed from results. Tool definitions lose every
+  invisible character.
+- **Some tools are refused outright.** A tool with an unsafe name, a schema over
+  64 KiB or nested deeper than 12 levels, or hidden characters in a property
+  name is not offered (the gateway log and a `tool.rejected` audit entry say
+  why). A `default` or `enum` value with hidden characters is shown to the
+  model cleaned but never rewritten: the server's own value is what is checked
+  and sent.
 - **Allowed tools can still leak data.** If a rule allows a tool that sends data
   out (HTTP, email, chat), an injected agent can use it. Use `require_approval`.
 - **Elicitation approvals depend on the client.** A client that auto-accepts

@@ -313,6 +313,21 @@ class ElicitationApprovals:
             request_state=state,
         )
 
+    def is_pending(
+        self, state: str, *, tool: str, arguments: Mapping[str, Any], session: str
+    ) -> bool:
+        """Whether ``state`` is an approval this gateway issued for exactly this call.
+
+        Does not consume the state. A client can put anything in ``request_state``,
+        so nothing may be granted for its mere presence.
+        """
+        pending = self._pending.get(state)
+        return (
+            pending is not None
+            and pending.session == session
+            and pending.request.fingerprint == fingerprint(tool, arguments)
+        )
+
     def resume(
         self,
         state: str,

@@ -275,6 +275,11 @@ async def test_web_approver_page_and_api() -> None:
             page = await http.get("/")
             assert page.status_code == 200
             assert web.token not in page.text  # the token is never in the page itself
+            # The page cannot be framed, loads nothing from elsewhere, and leaks no referrer.
+            assert "default-src 'none'" in page.headers["content-security-policy"]
+            assert "connect-src 'self'" in page.headers["content-security-policy"]
+            assert page.headers["x-frame-options"] == "DENY"
+            assert page.headers["referrer-policy"] == "no-referrer"
             assert (await http.get("/api/pending")).status_code == 403
             bad = {"X-Approval-Token": "wrong"}
             assert (await http.get("/api/pending", headers=bad)).status_code == 403

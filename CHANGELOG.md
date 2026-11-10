@@ -5,6 +5,39 @@ All notable changes are recorded here. The project follows
 
 ## [Unreleased]
 
+### Security
+- The injection scan now reads text as the model will: hidden characters are
+  removed, control characters count as spaces and full-width letters are
+  folded before matching. Previously a phrase split by zero-width characters
+  was not flagged, and the cleaner then delivered it intact.
+- Every string in a tool's input schema is cleaned and scanned (`enum`,
+  `default`, `examples`, `$comment`, not only `description` and `title`).
+  Arguments are still validated against the schema as the server sent it, and
+  defaults are still filled from it, so nothing sent downstream is rewritten.
+- Tool definitions that cannot be cleaned are refused and audited
+  (`tool.rejected`): schemas nested deeper than 12 levels and keys with hidden
+  or control characters, alongside the existing name and size checks.
+- Results: embedded text resources, resource links and structured content are
+  scanned, not only text blocks; terminal escapes, control characters, bidi
+  overrides and Unicode tag characters are stripped.
+- Rate limits: a call carrying a `request_state` the gateway did not issue for
+  that exact call and session is counted. Previously any `request_state`
+  skipped the limit on `allow` rules.
+
+### Changed
+- `.venv` is managed by uv (`uv sync --locked --extra dev`); `uv.lock` is the
+  source of truth and `requirements.lock` is exported from it. Hashes for
+  wheels that `requires-python >= 3.11` can never install are no longer
+  listed. `filelock` moved from 4.2.9 to 4.2.10; no other pin changed.
+- CI also runs on Python 3.13.
+
+### Tests
+- A low-level hostile test server (`tests/servers/raw_server.py`) and tests for
+  each threat-model claim that had none: binary blocks in oversized results,
+  DNS rebinding on the HTTP endpoint, the approval page's headers, invalid
+  downstream schemas, dropped downstream `_meta`, lockfile integrity, and a
+  clean stdout in HTTP mode.
+
 ## [0.1.0] - 2026-11-09
 
 First usable release: the gateway enforces policy, asks for approvals and

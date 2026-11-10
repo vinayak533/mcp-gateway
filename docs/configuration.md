@@ -116,7 +116,9 @@ Which method to use:
 
 Audit entries (`event` field): `gateway.start`, `gateway.stop`, `search`,
 `forward`, `call`, `approval.requested`, `approval.expired`, `policy.reload`,
-`tool.definition_changed`. A `call` entry has `correlation_id`, `session`,
+`tool.definition_changed`, `tool.rejected` (a downstream tool that is not
+offered at all: unsafe name, oversized or over-deep schema, hidden characters
+in a property name; once per tool and reason). A `call` entry has `correlation_id`, `session`,
 `tool`, `arguments` (redacted), `decision`, `rule`, `check`, `reason`,
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
 `suspicious_result`, `policy_version`.

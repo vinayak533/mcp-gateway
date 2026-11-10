@@ -30,21 +30,22 @@ flowchart LR
 ```
 
 > **Status: 0.1.0, alpha.** Phases 0 to 14 of [the roadmap](docs/roadmap.md)
-> are built and tested (338 tests; 95.6% top-3 search accuracy on the eval set).
+> are built and tested (369 tests; 95.6% top-3 search accuracy on the eval set).
 > What it does **not** protect against is in [docs/limitations.md](docs/limitations.md).
 > It is one security layer: keep least privilege on the servers behind it too.
 
 ## Quickstart (about 6 minutes, mostly downloads)
 
-Requires Python 3.11+, Node 18+ (for the MCP Inspector), and git.
+Requires Python 3.11+, [uv](https://docs.astral.sh/uv/), Node 18+ (for the MCP
+Inspector), and git.
 
 ```bash
 git clone https://github.com/vinayak533/mcp-gateway.git && cd mcp-gateway
 make setup          # Windows: .\make.ps1 setup
 ```
 
-`setup` creates `.venv`, installs the exact hashed versions from
-`requirements.lock`, installs the MCP Inspector into `node_modules`, installs
+`setup` creates `.venv` with `uv sync` (the exact hashed versions in
+`uv.lock`), installs the MCP Inspector into `node_modules`, installs
 git hooks, and downloads the two BGE models (about 275 MB; bge-small is only
 for `make eval-search`) into
 `.cache/models`. Nothing is installed outside the folder.
