@@ -9,8 +9,16 @@ Checks, in order (any failure denies):
 3. no ``..`` segment, on either ``/`` or ``\\``, also after Unicode NFKC
    normalisation (so fullwidth dots and slashes, U+FF0E and U+FF0F, are caught too);
 4. no Windows device names, alternate data streams or UNC prefixes;
-5. no leading ``~`` (``~/.ssh``, ``~root``): the check would read it as a folder
-   named ``~`` under the base dir, while many servers expand it to a home folder;
+5. no leading ``~`` (``~/.ssh``, ``~root``, also behind ``./``): the check would
+   read it as a folder named ``~`` under the base dir, while many servers expand
+   it to a home folder;
+5a. no Unicode whitespace other than the plain space (U+1680, U+2028, U+2029
+   and the like): NFKC leaves these alone, but ``trim()`` and ``strip()`` remove
+   them, so a server that tidies its input would open a different path;
+5b. no variable or command syntax (``$HOME``, ``${X}``, ``$(cmd)``, backticks,
+   ``%USERPROFILE%``): a server, or the shell it calls, may expand it after the check;
+5c. no drive-relative path (``C:name``): Windows resolves it against the current
+   folder *of that drive*, not against the allowed folder;
 6. no segment ending in a dot or a space (``secret.txt.``, ``dir ``) other than
    ``.`` itself: Windows silently strips them, so the name checked is not the
    name opened;
@@ -21,7 +29,11 @@ Checks, in order (any failure denies):
    and inode / file ID) as the allowed one. Comparing names would be wrong on
    Windows, where ``normcase`` lowercases (case-sensitive NTFS folders exist)
    and 8.3 short names (``PROGRA~1``) are another spelling of the same folder.
-   Only when an allowed folder does not exist is the check by name.
+   Only when an allowed folder does not exist is the check by name. When NFKC
+   changes the path, **both** spellings must resolve inside: fullwidth and
+   small slashes (U+FF0F, U+FF3C, U+FE68) are ordinary name characters as
+   written, but a server that normalises reads ``etc`` and ``passwd`` joined by
+   fullwidth slashes as ``/etc/passwd``.
 
 Limit (TOCTOU): the check runs before the downstream server opens the file. A
 symlink or junction created or swapped in between (by the downstream server
@@ -43,10 +55,16 @@ from pathlib import Path
 from mcp_gateway.policy.models import PathRule
 
 MAX_PATH_LENGTH = 4096
-_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
+# "%2e" and the IIS spelling "%u002e".
+_PERCENT_ESCAPE = re.compile(r"%(?:[0-9A-Fa-f]{2}|[uU][0-9A-Fa-f]{4})")
+# $NAME, ${NAME}, $(command), a backtick, %NAME%.
+_VARIABLE = re.compile(r"\$[A-Za-z_{(]|`|%[A-Za-z_][A-Za-z0-9_()]*%")
+_DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?![\\/])")
 _SEGMENTS = re.compile(r"[\\/]+")
 _WINDOWS_DEVICES = frozenset(
-    {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(10)} | {f"lpt{i}" for i in range(10)}
+    {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"}
+    | {f"com{i}" for i in range(10)}
+    | {f"lpt{i}" for i in range(10)}
 )
 
 
@@ -55,6 +73,23 @@ def _bad_characters(value: str) -> str | None:
         if unicodedata.category(ch) in ("Cc", "Cf"):
             return f"control or format character U+{ord(ch):04X}"
     return None
+
+
+def _odd_whitespace(value: str) -> str | None:
+    """Whitespace other than the plain space: what a server's trim() would remove."""
+    for ch in value:
+        if ch != " " and unicodedata.category(ch) in ("Zs", "Zl", "Zp"):
+            return f"path contains Unicode whitespace U+{ord(ch):04X} (a server may trim it)"
+    return None
+
+
+def _starts_at_home(value: str) -> bool:
+    """A leading ``~``, also behind any number of ``./``: ``./~/.ssh`` normalises to ``~/.ssh``."""
+    for seg in _SEGMENTS.split(value):
+        if seg in ("", "."):
+            continue
+        return seg.startswith("~")
+    return False
 
 
 def _has_dotdot(value: str) -> bool:
@@ -136,16 +171,26 @@ def check_path(rule: PathRule, value: object) -> str | None:
     trick = _windows_trick(normalized)
     if trick:
         return trick
-    if normalized.startswith("~"):
+    if _DRIVE_RELATIVE.match(normalized):
+        return "drive-relative paths ('C:name') are not allowed: use 'C:\\name' or a relative path"
+    if _starts_at_home(normalized):
         return "'~' (home folder) paths are not allowed"
+    odd = _odd_whitespace(value) or _odd_whitespace(normalized)
+    if odd:
+        return odd
+    if _VARIABLE.search(value) or _VARIABLE.search(normalized):
+        return "variable or command syntax ($NAME, %NAME%, backticks) is not allowed in paths"
     stripped = _stripped_segment(normalized)
     if stripped:
         return stripped
 
-    candidate = Path(value)
-    if not candidate.is_absolute():
-        candidate = rule.base_dir / candidate
-    target = os.path.realpath(candidate)
-    if any(_inside(target, str(d)) for d in rule.allowed_dirs):
-        return None
-    return "path is outside the allowed directories"
+    # Every reading must land inside: the path as written and, if NFKC changes it,
+    # as a normalising server would read it.
+    for reading in dict.fromkeys((value, normalized)):
+        candidate = Path(reading)
+        if not candidate.is_absolute():
+            candidate = rule.base_dir / candidate
+        target = os.path.realpath(candidate)
+        if not any(_inside(target, str(d)) for d in rule.allowed_dirs):
+            return "path is outside the allowed directories"
+    return None

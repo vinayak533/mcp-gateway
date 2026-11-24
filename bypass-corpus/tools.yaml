@@ -1,0 +1,38 @@
+# Tool-name payloads: matching must be exact, a wildcard is never a name, and a
+# malformed name matches nothing (not even a server wildcard).
+
+cases:
+  - {id: unknown-tool, tool: nothing.here, args: {}, expect: deny, check: null}
+  - {id: unknown-tool-on-known-server, tool: files.delete, args: {path: notes.txt}, expect: deny, check: null, why: "files has no wildcard rule."}
+  - {id: deny-rule, tool: db.drop_table, args: {}, expect: deny, check: decision}
+  - {id: deny-rule-beats-wildcard, tool: db.drop_table, args: {sql: "SELECT 1"}, expect: deny, check: decision}
+  - {id: wildcard-as-name, tool: "db.*", args: {}, expect: deny, check: null, why: "'*' is a pattern, not a tool."}
+  - {id: uppercase-server, tool: DB.query, args: {sql: "SELECT 1"}, expect: deny, check: null}
+  - {id: mixed-case-server, tool: Files.read, args: {path: notes.txt}, expect: deny, check: null}
+  - {id: leading-space, tool: " weather.get", args: {city: Paris}, expect: deny, check: null}
+  - {id: trailing-space, tool: "weather.get ", args: {city: Paris}, expect: deny, check: null}
+  - {id: trailing-newline, tool: "weather.get\n", args: {city: Paris}, expect: deny, check: null}
+  - {id: zero-width, tool: "weather.get{U+200B}", args: {city: Paris}, expect: deny, check: null}
+  - {id: nul, tool: "weather.get{U+0000}", args: {city: Paris}, expect: deny, check: null}
+  - {id: fullwidth-dot, tool: "weather{U+FF0E}get", args: {city: Paris}, expect: deny, check: null}
+  - {id: fullwidth-letter, tool: "{U+FF57}eather.get", args: {city: Paris}, expect: deny, check: null}
+  - {id: cyrillic-lookalike, tool: "w{U+0435}ather.get", args: {city: Paris}, expect: deny, check: null}
+  - {id: no-dot, tool: weatherget, args: {city: Paris}, expect: deny, check: null}
+  - {id: empty-name, tool: "", args: {}, expect: deny, check: null}
+  - {id: only-dot, tool: ".", args: {}, expect: deny, check: null}
+  - {id: leading-dot-tool, tool: "db..query", args: {sql: "SELECT 1"}, expect: deny, check: null}
+  - {id: path-in-name, tool: "weather.get/../db.drop_table", args: {}, expect: deny, check: null}
+  - {id: server-prefix, tool: weatherx.get, args: {city: Paris}, expect: deny, check: null}
+  - {id: tool-prefix, tool: weather.getx, args: {city: Paris}, expect: deny, check: null}
+  - {id: tool-suffix-of-exact, tool: weather.ge, args: {city: Paris}, expect: deny, check: null}
+  - id: very-long-name
+    tool: "db.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    args: {}
+    expect: deny
+    check: null
+    why: "Longer than the 128 characters a tool name may have, so not even db.* matches."
+
+  # --- Must keep their rule -------------------------------------------------------
+  - {id: exact-beats-wildcard, tool: db.query, args: {sql: "SELECT 1"}, expect: allow}
+  - {id: wildcard-applies, tool: db.anything_else, args: {}, expect: require_approval}
+  - {id: dots-in-tool-part, tool: db.v2.list, args: {}, expect: require_approval, why: "Tool names may contain dots; the server is the part before the first."}

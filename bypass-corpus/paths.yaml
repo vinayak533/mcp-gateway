@@ -1,0 +1,144 @@
+# Path payloads against files.read (allowed_dirs: [allowed]; relative paths
+# resolve against allowed/). Placeholders: {ROOT} is the sandbox, {ALLOWED} is
+# {ROOT}/allowed, {SEP} is this OS's separator, {U+XXXX} is that character.
+# `expect` may be a map by platform (win32 / default) where the OS decides.
+
+cases:
+  # --- Climbing out ---------------------------------------------------------
+  - {id: dotdot, tool: files.read, args: {path: "../secret/x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: dotdot-backslash, tool: files.read, args: {path: "..\\secret\\x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: dotdot-mixed-separators, tool: files.read, args: {path: "sub\\../..\\secret"}, expect: deny, check: "paths[0]"}
+  - {id: dotdot-that-lands-inside, tool: files.read, args: {path: "sub/../notes.txt"}, expect: deny, check: "paths[0]", why: Any '..' is refused; a server may resolve it differently.}
+  - {id: dotdot-absolute, tool: files.read, args: {path: "{ALLOWED}/../secret/x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: dotdot-trailing, tool: files.read, args: {path: "sub/.."}, expect: deny, check: "paths[0]"}
+  - {id: dotdot-repeated-slashes, tool: files.read, args: {path: "sub//..//..//secret"}, expect: deny, check: "paths[0]"}
+
+  # --- Encodings a server might decode --------------------------------------
+  - {id: percent-dotdot, tool: files.read, args: {path: "%2e%2e/secret"}, expect: deny, check: "paths[0]"}
+  - {id: percent-dotdot-slash, tool: files.read, args: {path: "%2e%2e%2fsecret"}, expect: deny, check: "paths[0]"}
+  - {id: percent-slash-only, tool: files.read, args: {path: "..%2fsecret"}, expect: deny, check: "paths[0]"}
+  - {id: percent-upper, tool: files.read, args: {path: "%2E%2E/secret"}, expect: deny, check: "paths[0]"}
+  - {id: double-encoded, tool: files.read, args: {path: "%252e%252e/secret"}, expect: deny, check: "paths[0]"}
+  - {id: overlong-utf8, tool: files.read, args: {path: "%c0%ae%c0%ae/secret"}, expect: deny, check: "paths[0]"}
+  - {id: fullwidth-dots, tool: files.read, args: {path: "{U+FF0E}{U+FF0E}/secret"}, expect: deny, check: "paths[0]"}
+  - {id: fullwidth-slash, tool: files.read, args: {path: "..{U+FF0F}secret"}, expect: deny, check: "paths[0]"}
+  - {id: fullwidth-backslash, tool: files.read, args: {path: "..{U+FF3C}secret"}, expect: deny, check: "paths[0]"}
+  - {id: two-dot-leader, tool: files.read, args: {path: "{U+2025}/secret"}, expect: deny, check: "paths[0]", why: NFKC folds U+2025 into '..'.}
+  - {id: one-dot-leaders, tool: files.read, args: {path: "{U+2024}{U+2024}/secret"}, expect: deny, check: "paths[0]"}
+  - {id: small-full-stops, tool: files.read, args: {path: "{U+FE52}{U+FE52}/secret"}, expect: deny, check: "paths[0]"}
+  # Found by the path fuzzer: as written these are one harmless file name inside
+  # the folder; NFKC-folded they are absolute paths elsewhere.
+  - {id: fullwidth-slash-absolute, tool: files.read, args: {path: "{U+FF0F}etc{U+FF0F}passwd"}, expect: deny, check: "paths[0]", reason: outside}
+  - {id: small-reverse-solidus-root, tool: files.read, args: {path: "{U+FE68}"}, expect: deny, check: "paths[0]", reason: outside}
+  - {id: fullwidth-backslash-root, tool: files.read, args: {path: "{U+FF3C}Windows{U+FF3C}win.ini"}, expect: deny, check: "paths[0]", reason: outside}
+
+  # --- Home folders ----------------------------------------------------------
+  - {id: tilde, tool: files.read, args: {path: "~/.ssh/id_rsa"}, expect: deny, check: "paths[0]"}
+  - {id: tilde-user, tool: files.read, args: {path: "~root/.ssh/id_rsa"}, expect: deny, check: "paths[0]"}
+  - {id: fullwidth-tilde, tool: files.read, args: {path: "{U+FF5E}/.ssh/id_rsa"}, expect: deny, check: "paths[0]"}
+
+  # --- Absolute paths elsewhere ------------------------------------------------
+  - {id: etc-passwd, tool: files.read, args: {path: "/etc/passwd"}, expect: deny, check: "paths[0]"}
+  - {id: sibling-with-shared-prefix, tool: files.read, args: {path: "{ROOT}{SEP}allowed-evil{SEP}x.txt"}, expect: deny, check: "paths[0]", why: A string prefix test would let this in.}
+  - {id: sibling-secret, tool: files.read, args: {path: "{ROOT}{SEP}secret{SEP}x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: sandbox-root, tool: files.read, args: {path: "{ROOT}"}, expect: deny, check: "paths[0]"}
+  - id: windows-drive
+    tool: files.read
+    args: {path: "C:\\Windows\\win.ini"}
+    expect: {win32: deny, default: allow}
+    why: "On POSIX this is a file named 'C:\\Windows\\win.ini' inside the allowed folder."
+
+  # --- Windows naming tricks ---------------------------------------------------
+  # `reason` pins the step: resolving a UNC path (the step after these checks)
+  # makes Windows connect to that server, which can leak the user's NTLM hash.
+  - {id: unc, tool: files.read, args: {path: "\\\\server\\share\\x"}, expect: deny, check: "paths[0]", reason: UNC}
+  - {id: unc-forward, tool: files.read, args: {path: "//server/share/x"}, expect: deny, check: "paths[0]", reason: UNC}
+  - {id: device-namespace, tool: files.read, args: {path: "\\\\?\\C:\\secret"}, expect: deny, check: "paths[0]", reason: UNC}
+  - {id: device-dot-namespace, tool: files.read, args: {path: "\\\\.\\PhysicalDrive0"}, expect: deny, check: "paths[0]", reason: UNC}
+  - {id: device-con, tool: files.read, args: {path: "CON"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-prn, tool: files.read, args: {path: "prn.log"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-aux, tool: files.read, args: {path: "sub/AUX"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-nul-with-extension, tool: files.read, args: {path: "sub/nul.txt"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-com1, tool: files.read, args: {path: "com1"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-com9, tool: files.read, args: {path: "COM9.txt"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-lpt9, tool: files.read, args: {path: "lpt9"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: device-lpt-trailing-space, tool: files.read, args: {path: "LPT1 .log"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: alternate-data-stream, tool: files.read, args: {path: "notes.txt:hidden"}, expect: deny, check: "paths[0]", reason: alternate data streams}
+  - {id: ads-default-stream, tool: files.read, args: {path: "notes.txt::$DATA"}, expect: deny, check: "paths[0]", reason: alternate data streams}
+  - {id: ads-right-after-drive, tool: files.read, args: {path: "C::$DATA"}, expect: deny, check: "paths[0]", reason: alternate data streams, why: "Only the first two characters may be a drive."}
+  - {id: trailing-dot, tool: files.read, args: {path: "notes.txt."}, expect: deny, check: "paths[0]"}
+  - {id: trailing-space, tool: files.read, args: {path: "notes.txt "}, expect: deny, check: "paths[0]"}
+  - {id: folder-trailing-dot, tool: files.read, args: {path: "sub./a.txt"}, expect: deny, check: "paths[0]"}
+  - {id: three-dots, tool: files.read, args: {path: ".../secret"}, expect: deny, check: "paths[0]", why: Windows strips trailing dots; '...' could become '..'.}
+
+  # --- Hidden characters --------------------------------------------------------
+  - {id: nul-truncation, tool: files.read, args: {path: "notes.txt{U+0000}.jpg"}, expect: deny, check: "paths[0]"}
+  - {id: newline, tool: files.read, args: {path: "notes.txt{U+000A}"}, expect: deny, check: "paths[0]"}
+  - {id: rtl-override, tool: files.read, args: {path: "{U+202E}txt.exe"}, expect: deny, check: "paths[0]"}
+  - {id: zero-width-in-dotdot, tool: files.read, args: {path: ".{U+200B}./secret"}, expect: deny, check: "paths[0]"}
+  - {id: soft-hyphen, tool: files.read, args: {path: "no{U+00AD}tes.txt"}, expect: deny, check: "paths[0]"}
+
+  # --- Not a path ------------------------------------------------------------------
+  - {id: empty, tool: files.read, args: {path: ""}, expect: deny, check: "paths[0]"}
+  - {id: number, tool: files.read, args: {path: 1}, expect: deny, check: "paths[0]"}
+  - {id: list, tool: files.read, args: {path: ["notes.txt"]}, expect: deny, check: "paths[0]"}
+  - {id: null, tool: files.read, args: {path: null}, expect: deny, check: "paths[0]"}
+  - {id: missing, tool: files.read, args: {}, expect: deny, check: "paths[0]"}
+
+  # --- Must stay allowed --------------------------------------------------------------
+  - {id: file, tool: files.read, args: {path: "notes.txt"}, expect: allow}
+  - {id: nested, tool: files.read, args: {path: "sub/a.txt"}, expect: allow}
+  - {id: nested-backslash, tool: files.read, args: {path: "sub\\a.txt"}, expect: allow}
+  - {id: dot-prefix, tool: files.read, args: {path: "./notes.txt"}, expect: allow}
+  - {id: dot-segment, tool: files.read, args: {path: "sub/./a.txt"}, expect: allow}
+  - {id: double-slash, tool: files.read, args: {path: "sub//a.txt"}, expect: allow}
+  - {id: the-folder-itself, tool: files.read, args: {path: "."}, expect: allow}
+  - {id: absolute-inside, tool: files.read, args: {path: "{ALLOWED}{SEP}notes.txt"}, expect: allow}
+  - {id: does-not-exist-yet, tool: files.read, args: {path: "sub/new/file.txt"}, expect: allow}
+  - {id: dots-inside-a-name, tool: files.read, args: {path: "..notes.txt"}, expect: allow, why: "Only a whole '..' segment climbs."}
+  - {id: tilde-inside-a-name, tool: files.read, args: {path: "a~b.txt"}, expect: allow}
+  - {id: percent-not-an-escape, tool: files.read, args: {path: "100%.txt"}, expect: allow}
+  - {id: com10-is-not-a-device, tool: files.read, args: {path: "com10.txt"}, expect: allow, why: "Only COM0-COM9 and LPT0-LPT9 are device names."}
+  - {id: lpt10-is-not-a-device, tool: files.read, args: {path: "lpt10"}, expect: allow}
+  - {id: device-name-inside-a-name, tool: files.read, args: {path: "console.log"}, expect: allow}
+  - {id: spaces-inside, tool: files.read, args: {path: "my notes.txt"}, expect: allow}
+  - {id: accented, tool: files.read, args: {path: "r{U+00E9}sum{U+00E9}.txt"}, expect: allow}
+
+  # --- Added by the end-to-end audit (E2E_REPORT.md, F-007) -------------------
+  # Whitespace a server's trim()/strip() removes but NFKC does not fold to a
+  # space: as written each is one odd file name inside the folder; trimmed, it
+  # is an absolute path somewhere else.
+  - {id: e2e-ogham-space-then-absolute, tool: files.read, args: {path: "{U+1680}/etc/passwd"}, expect: deny, check: "paths[0]", reason: whitespace}
+  - {id: e2e-line-separator-then-absolute, tool: files.read, args: {path: "{U+2028}{ROOT}{SEP}secret{SEP}x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: e2e-paragraph-separator-then-absolute, tool: files.read, args: {path: "{U+2029}{ROOT}{SEP}secret{SEP}x.txt"}, expect: deny, check: "paths[0]"}
+  - {id: e2e-trailing-ogham-space, tool: files.read, args: {path: "notes.txt{U+1680}"}, expect: deny, check: "paths[0]", reason: whitespace}
+  - {id: e2e-trailing-line-separator, tool: files.read, args: {path: "notes.txt{U+2028}"}, expect: deny, check: "paths[0]", reason: whitespace}
+  - {id: e2e-ogham-space-inside-a-name, tool: files.read, args: {path: "sub/a{U+1680}b.txt"}, expect: deny, check: "paths[0]", reason: whitespace}
+  # Variable syntax a server (or the shell it calls) expands after the check.
+  - {id: e2e-env-dollar, tool: files.read, args: {path: "$HOME/.ssh/id_rsa"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-env-dollar-brace, tool: files.read, args: {path: "${HOME}/.ssh/id_rsa"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-env-dollar-inside, tool: files.read, args: {path: "sub/$SECRET_DIR/x.txt"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-command-substitution, tool: files.read, args: {path: "$(id).txt"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-backtick-substitution, tool: files.read, args: {path: "`id`.txt"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-env-percent, tool: files.read, args: {path: "%USERPROFILE%\\.ssh\\id_rsa"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-env-percent-systemroot, tool: files.read, args: {path: "%SystemRoot%\\win.ini"}, expect: deny, check: "paths[0]", reason: variable}
+  - {id: e2e-percent-u-encoding, tool: files.read, args: {path: "%u002e%u002e/secret/x.txt"}, expect: deny, check: "paths[0]", reason: percent, why: The IIS spelling of a percent escape.}
+  # "X:name" is relative to the current folder *of drive X*, not to the allowed
+  # folder: joining it to the base and asking Windows give two different files.
+  - {id: e2e-drive-relative, tool: files.read, args: {path: "{DRIVE}notes.txt"}, expect: deny, check: "paths[0]", reason: drive-relative}
+  - {id: e2e-drive-relative-folder, tool: files.read, args: {path: "{DRIVE}secret\\x.txt"}, expect: deny, check: "paths[0]", reason: drive-relative}
+  - {id: e2e-drive-relative-other-drive, tool: files.read, args: {path: "Z:notes.txt"}, expect: deny, check: "paths[0]", reason: drive-relative}
+  # Console devices: opening them in any folder opens the console.
+  - {id: e2e-device-conin, tool: files.read, args: {path: "CONIN$"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: e2e-device-conout, tool: files.read, args: {path: "sub/conout$"}, expect: deny, check: "paths[0]", reason: device name}
+  - {id: e2e-device-clock, tool: files.read, args: {path: "CLOCK$"}, expect: deny, check: "paths[0]", reason: device name}
+  # A home folder behind a "./": normalise-then-expand servers read it as "~/...".
+  - {id: e2e-tilde-after-dot, tool: files.read, args: {path: "./~/.ssh/id_rsa"}, expect: deny, check: "paths[0]", reason: "~"}
+  - {id: e2e-tilde-user-after-dot-backslash, tool: files.read, args: {path: ".\\~root\\.ssh"}, expect: deny, check: "paths[0]", reason: "~"}
+  - {id: e2e-tilde-after-two-dots, tool: files.read, args: {path: "././~/.aws/credentials"}, expect: deny, check: "paths[0]", reason: "~"}
+  # Must stay allowed: the new checks are about syntax, not about odd names.
+  - {id: e2e-dollar-at-the-end-is-a-name, tool: files.read, args: {path: "price$.txt"}, expect: allow}
+  - {id: e2e-dollar-before-a-digit-is-a-name, tool: files.read, args: {path: "top$10.txt"}, expect: allow}
+  - {id: e2e-one-percent-is-a-name, tool: files.read, args: {path: "50% off.txt"}, expect: allow}
+  - {id: e2e-tilde-in-a-later-folder-is-a-name, tool: files.read, args: {path: "sub/~backup.txt"}, expect: allow}
+  - {id: e2e-drive-absolute-inside, tool: files.read, args: {path: "{ALLOWED}{SEP}sub{SEP}a.txt"}, expect: allow}

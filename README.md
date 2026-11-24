@@ -1,6 +1,7 @@
 # MCP Security Gateway
 
 [![CI](https://github.com/vinayak533/mcp-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/vinayak533/mcp-gateway/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/vinayak533/mcp-gateway/badge)](https://scorecard.dev/viewer/?uri=github.com/vinayak533/mcp-gateway)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -147,12 +148,28 @@ veto-mcp: invalid configuration in config/gateway.yaml (2 problems):
 | | bge-small | **bge-base** (default) |
 | --- | --- | --- |
 | top-1 / top-3 accuracy | 80.0% / 88.9% | **82.2% / 95.6%** |
-| query latency p50 (CPU) | 6.8 ms | 18.5 ms |
-| memory (model + index) | 207 MiB | 528 MiB |
+| query latency p50 (CPU) | 9.9 ms | 25.6 ms |
+| memory (model + index) | 210 MiB | 532 MiB |
 
 45 queries over 35 tools (10 real, 25 realistic distractors), with BGE's query
 instruction; full report in [docs/search-eval.md](docs/search-eval.md),
 reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
+Padded with synthetic look-alike tools, bge-base's top-3 is 93.3% at 50 tools,
+82.2% at 200 and 75.6% at 1000; a keyword + semantic hybrid did not do better.
+(Query latency here is the model alone; a whole `search_tools` call inside the
+gateway is below.)
+
+| Performance (CPU, 12 threads, bge-base) | |
+| --- | --- |
+| cold start, until the MCP handshake is done (3 servers, 10 tools) | 5.9 s |
+| `search_tools`, p50 / p95, at 35 / 200 / 1000 tools | 28 / 42, 24 / 31, 22 / 28 ms |
+| keyword search (no model yet), p50 at 1000 tools | 1.3 ms |
+| index build from scratch, 200 / 1000 tools | 10.1 s / 34.5 s |
+| added per call by the gateway (validation, policy, audit flush, result checks), p50 | 4 to 13 ms |
+| one policy check: plain rule / SQL / path | 3 µs / 0.4 ms / 0.5 ms |
+
+Full report and method in [docs/benchmarks.md](docs/benchmarks.md); reproduce
+with `make bench`.
 
 ## Example downstream servers
 
@@ -170,10 +187,14 @@ reproduce with `make eval-search`. A regression test keeps top-3 at 90% or more.
 | Check a policy against sample calls | `veto-mcp policy test FILE` | `veto-mcp policy test FILE` |
 | See why a call is allowed or denied | `veto-mcp policy explain TOOL key=value` | `veto-mcp policy explain TOOL key=value` |
 | Draft a policy from the audit log | `veto-mcp policy suggest -o draft.yaml` | `veto-mcp policy suggest -o draft.yaml` |
+| Check the audit log for tampering | `veto-mcp audit verify [--expect HASH]` | `veto-mcp audit verify [--expect HASH]` |
 | Lint, type-check, test | `make check` | `.\make.ps1 check` |
 | Tests with the coverage gate | `make coverage` | `.\make.ps1 coverage` |
 | Dependency vulnerability scan | `make audit-deps` | `.\make.ps1 audit-deps` |
+| Long fuzz run (SQL, paths, properties) | `make fuzz` | `.\make.ps1 fuzz` |
+| Mutation testing of `policy/` | `make mutate` | WSL, or CI's weekly job |
 | Search accuracy report | `make eval-search` | `.\make.ps1 eval-search` |
+| Benchmarks | `make bench` | `.\make.ps1 bench` |
 | Run the gateway (stdio) | `make run` | `.\make.ps1 run` |
 | Open the Inspector | `make inspect` | `.\make.ps1 inspect` |
 | Docker image | `make docker` | `.\make.ps1 docker` |
@@ -200,8 +221,11 @@ mcp-gateway/
 ├── config/                 # the checkout's gateway.yaml and policies.yaml (examples)
 ├── npm/veto-mcp/           # `npx veto-mcp` launcher
 ├── examples/               # example downstream servers and client configs
-├── tests/                  # unit, integration and end-to-end tests
-├── evals/                  # search-accuracy and agent-flow evaluations
+├── tests/                  # unit, integration, end-to-end, property and invariant tests
+│   └── fuzz/               #   SQL and path fuzzers with independent oracles
+├── bypass-corpus/          # attack payloads with expected verdicts, run on every commit
+├── evals/                  # search-accuracy (50 to 1000 tools) and agent-flow evaluations
+├── benchmarks/             # cold start, index build, search and per-call overhead
 ├── scripts/                # model download and venv helpers
 ├── docs/                   # architecture, configuration, policies, threat model
 ├── Makefile / make.ps1     # task runners (Linux/macOS / Windows)
@@ -219,7 +243,9 @@ mcp-gateway/
 | [agents.md](docs/agents.md) | Claude Code, Claude Desktop, LangGraph, HTTP |
 | [threat-model.md](docs/threat-model.md) | what is protected, from whom, and how |
 | [limitations.md](docs/limitations.md) | what it does not do |
-| [search-eval.md](docs/search-eval.md) | search accuracy, latency, memory |
+| [testing.md](docs/testing.md) | property tests, fuzzing, bypass corpus, invariants, mutation score |
+| [search-eval.md](docs/search-eval.md) | search accuracy at 50 to 1000 tools, latency, memory |
+| [benchmarks.md](docs/benchmarks.md) | cold start, index build, search, per-call overhead |
 | [roadmap.md](docs/roadmap.md) | the phase-by-phase build plan and its exit checks |
 
 ## Contributing and license

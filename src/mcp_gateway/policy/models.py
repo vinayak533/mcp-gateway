@@ -31,7 +31,8 @@ from pydantic import (
     model_validator,
 )
 
-from mcp_gateway.policy.sql_catalog import DANGEROUS_FUNCTIONS
+from mcp_gateway.policy.sql_catalog import DANGEROUS_FUNCTIONS, DANGEROUS_FUNCTIONS_BY_DIALECT
+from mcp_gateway.safe_regex import pattern_problem
 
 Decision = Literal["allow", "deny", "require_approval"]
 SqlStatement = Literal["select", "insert", "update", "delete"]
@@ -73,11 +74,9 @@ class ArgumentConstraint(_Strict):
     @field_validator("pattern")
     @classmethod
     def _pattern_compiles(cls, value: str | None) -> str | None:
-        if value is not None:
-            try:
-                re.compile(value)
-            except re.error as exc:
-                raise ValueError(f"pattern is not a valid regular expression: {exc}") from exc
+        problem = pattern_problem(value) if value is not None else None
+        if problem:
+            raise ValueError(problem)
         return value
 
     @model_validator(mode="after")
@@ -144,7 +143,11 @@ class SqlRule(_Strict):
             )
         if self.allow_functions and self.mode != "allowlist":
             raise ValueError("allow_functions only applies to sql mode allowlist")
-        denied = DANGEROUS_FUNCTIONS | {f.lower() for f in self.deny_functions}
+        denied = (
+            DANGEROUS_FUNCTIONS
+            | DANGEROUS_FUNCTIONS_BY_DIALECT.get(self.dialect, frozenset())
+            | {f.lower() for f in self.deny_functions}
+        )
         clash = sorted({f.lower() for f in self.allow_functions} & denied)
         if clash:
             raise ValueError(f"allow_functions cannot allow a denied function: {', '.join(clash)}")

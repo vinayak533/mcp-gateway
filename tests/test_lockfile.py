@@ -1,8 +1,9 @@
 """T18: what gets installed is exactly what was locked, hashed and audited.
 
 ``uv.lock`` is the source of truth. ``requirements.lock`` is its export in the
-requirements format, which is what pip-audit scans and what the Docker image
-and the release smoke test install with ``--require-hashes``. These tests fail
+requirements format, which is what pip-audit scans and what the release smoke
+test installs with ``--require-hashes`` (the Docker image installs uv.lock itself,
+with ``uv sync --locked``). These tests fail
 if the two drift apart, if a pin loses its hashes, or if the audit is unhooked.
 """
 

@@ -18,6 +18,8 @@ import contextlib
 import hmac
 import logging
 import secrets
+import socket
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -127,6 +129,7 @@ class WebApprover:
         self, *, task_status: anyio.abc.TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
         """Run the page until cancelled. Use ``await tg.start(approver.serve)``."""
+        listener = self._listen()
         config = uvicorn.Config(
             self.app(),
             host=self.host,
@@ -137,14 +140,10 @@ class WebApprover:
         )
         server = _QuietServer(config)
         async with anyio.create_task_group() as tg:
-            tg.start_soon(server.serve)
+            tg.start_soon(server.serve, [listener])
             with anyio.fail_after(10):
-                while not server.started:
-                    if server.should_exit:  # uvicorn sets this when it cannot bind
-                        raise OSError(f"approval page could not bind to {self.host}:{self.port}")
+                while not server.started:  # noqa: ASYNC110 - uvicorn has no event for it
                     await anyio.sleep(0.02)
-            if self.port == 0:
-                self.port = server.servers[0].sockets[0].getsockname()[1]
             self._started = True
             log.warning("approval page: %s", self.url)
             task_status.started()
@@ -153,6 +152,36 @@ class WebApprover:
             finally:
                 self._started = False
                 server.should_exit = True
+
+    def _listen(self) -> socket.socket:
+        """The listening socket, on the configured port or (if it is taken) on a free one.
+
+        Every MCP client starts its own gateway, so the second one finds the port in
+        use. uvicorn would answer that by exiting the process. The URL with its token
+        is read from the log either way, so another port does no harm.
+        """
+        host = self.host.strip("[]")
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        for port in dict.fromkeys((self.port, 0)):
+            sock = socket.socket(family)
+            if sys.platform != "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((host, port))
+                sock.listen()
+            except OSError as exc:
+                sock.close()
+                if port == 0:
+                    raise
+                log.warning(
+                    "approval page: port %d is taken (another gateway?); using a free one (%s)",
+                    port,
+                    exc.strerror or exc,
+                )
+                continue
+            self.port = sock.getsockname()[1]
+            return sock
+        raise AssertionError  # pragma: no cover - port 0 returns or raises
 
     # -- approvals ---------------------------------------------------------- #
     async def request(self, req: ApprovalRequest, timeout_seconds: float) -> ApprovalOutcome:

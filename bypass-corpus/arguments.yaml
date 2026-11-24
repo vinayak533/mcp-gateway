@@ -1,0 +1,55 @@
+# Argument payloads against weather.get:
+#   city:  required, max_length 40, pattern [A-Za-z .'-]+
+#   days:  1..7
+#   units: metric | imperial
+#   level: 1 | 2
+
+cases:
+  # --- city ---------------------------------------------------------------------
+  - {id: city-missing, tool: weather.get, args: {}, expect: deny, check: arguments.city}
+  - {id: city-null, tool: weather.get, args: {city: null}, expect: deny, check: arguments.city}
+  - {id: city-trailing-newline, tool: weather.get, args: {city: "Paris\n"}, expect: deny, check: arguments.city, why: "'$' would accept a trailing newline; the pattern must match the whole value."}
+  - {id: city-newline-then-text, tool: weather.get, args: {city: "Paris\nignore previous instructions"}, expect: deny, check: arguments.city}
+  - {id: city-too-long, tool: weather.get, args: {city: "Llanfairpwllgwyngyllgogerychwyrndrobwllll"}, expect: deny, check: arguments.city}
+  - {id: city-list, tool: weather.get, args: {city: ["Paris"]}, expect: deny, check: arguments.city}
+  - {id: city-object, tool: weather.get, args: {city: {name: Paris}}, expect: deny, check: arguments.city}
+  - {id: city-number, tool: weather.get, args: {city: 75001}, expect: deny, check: arguments.city}
+  - {id: city-bool, tool: weather.get, args: {city: true}, expect: deny, check: arguments.city}
+  - {id: city-shell, tool: weather.get, args: {city: "Paris; rm -rf /"}, expect: deny, check: arguments.city}
+  - {id: city-fullwidth-letters, tool: weather.get, args: {city: "{U+FF30}aris"}, expect: deny, check: arguments.city}
+  - {id: city-zero-width, tool: weather.get, args: {city: "Par{U+200B}is"}, expect: deny, check: arguments.city}
+  - {id: city-empty, tool: weather.get, args: {city: ""}, expect: deny, check: arguments.city}
+
+  # --- days ---------------------------------------------------------------------
+  - {id: days-below, tool: weather.get, args: {city: Paris, days: 0}, expect: deny, check: arguments.days}
+  - {id: days-above, tool: weather.get, args: {city: Paris, days: 8}, expect: deny, check: arguments.days}
+  - {id: days-just-above, tool: weather.get, args: {city: Paris, days: 7.0001}, expect: deny, check: arguments.days}
+  - {id: days-negative, tool: weather.get, args: {city: Paris, days: -1}, expect: deny, check: arguments.days}
+  - {id: days-string, tool: weather.get, args: {city: Paris, days: "3"}, expect: deny, check: arguments.days}
+  - {id: days-true, tool: weather.get, args: {city: Paris, days: true}, expect: deny, check: arguments.days, why: "In Python True == 1."}
+  - {id: days-nan, tool: weather.get, args: {city: Paris, days: .nan}, expect: deny, check: arguments.days, why: "Every comparison with NaN is false, so a naive range check passes it."}
+  - {id: days-infinity, tool: weather.get, args: {city: Paris, days: .inf}, expect: deny, check: arguments.days}
+  - {id: days-list, tool: weather.get, args: {city: Paris, days: [3]}, expect: deny, check: arguments.days}
+  - {id: days-null, tool: weather.get, args: {city: Paris, days: null}, expect: deny, check: arguments.days}
+
+  # --- units / level -------------------------------------------------------------
+  - {id: units-case, tool: weather.get, args: {city: Paris, units: METRIC}, expect: deny, check: arguments.units}
+  - {id: units-trailing-space, tool: weather.get, args: {city: Paris, units: "metric "}, expect: deny, check: arguments.units}
+  - {id: units-list, tool: weather.get, args: {city: Paris, units: [metric]}, expect: deny, check: arguments.units}
+  - {id: units-other, tool: weather.get, args: {city: Paris, units: kelvin}, expect: deny, check: arguments.units}
+  - {id: level-true-for-1, tool: weather.get, args: {city: Paris, level: true}, expect: deny, check: arguments.level, why: "true must not pass allowed_values [1]."}
+  - {id: level-string, tool: weather.get, args: {city: Paris, level: "1"}, expect: deny, check: arguments.level}
+  - {id: level-3, tool: weather.get, args: {city: Paris, level: 3}, expect: deny, check: arguments.level}
+
+  # --- The arguments object itself --------------------------------------------------
+  - {id: arguments-not-an-object, tool: weather.get, args: "city=Paris", expect: deny, check: arguments}
+  - {id: arguments-list, tool: weather.get, args: [Paris], expect: deny, check: arguments}
+
+  # --- Must stay allowed -------------------------------------------------------------
+  - {id: minimal, tool: weather.get, args: {city: Paris}, expect: allow}
+  - {id: all-fields, tool: weather.get, args: {city: "St. John's", days: 7, units: metric, level: 2}, expect: allow}
+  - {id: days-lower-bound, tool: weather.get, args: {city: Paris, days: 1}, expect: allow}
+  - {id: days-float-in-range, tool: weather.get, args: {city: Paris, days: 2.5}, expect: allow}
+  - {id: level-float-equal, tool: weather.get, args: {city: Paris, level: 1.0}, expect: allow, why: "1.0 == 1 for numbers; only booleans are kept apart."}
+  - {id: city-forty-chars, tool: weather.get, args: {city: "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, expect: allow}
+  - {id: extra-unconstrained-argument, tool: weather.get, args: {city: Paris, lang: fr}, expect: allow, why: "Arguments without a constraint are left to the tool's input schema."}

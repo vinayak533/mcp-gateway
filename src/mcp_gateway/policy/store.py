@@ -47,6 +47,7 @@ class PolicyStore:
         self._engine = PolicyEngine(initial, self._limiter)
         self._on_reload = on_reload
         self._signature = self._stat()
+        self._settling: tuple[int, int] | None = None
         self.version = 1
 
     @property
@@ -70,6 +71,26 @@ class PolicyStore:
         self._signature = signature
         return self.reload()
 
+    def poll(self) -> bool:
+        """One tick of the watcher: reload a changed file once it has stopped changing.
+
+        Not every editor or sync tool saves atomically. A file read while it is
+        being written can be valid YAML with a rule's constraints cut off
+        (``decision: allow`` without its ``sql:`` lines), which would open the
+        firewall until the rest arrives. So a new signature is only acted on
+        when the next tick sees the same one.
+        """
+        signature = self._stat()
+        if signature == self._signature:
+            self._settling = None
+            return False
+        if signature != self._settling:
+            self._settling = signature
+            return False
+        self._settling = None
+        self._signature = signature
+        return self.reload()
+
     def reload(self) -> bool:
         if self.path is None:
             return False
@@ -81,6 +102,16 @@ class PolicyStore:
         except ConfigError as exc:
             message = f"policy reload rejected, keeping the previous policy: {exc}"
             log.error("%s", message)
+            self._notify(ok=False, message=message)
+            return False
+        except Exception as exc:
+            # Whatever a broken file makes the parser raise, the last good policy stays:
+            # an error here would stop the watcher, and the gateway with it.
+            message = (
+                "policy reload rejected, keeping the previous policy: the file could not be "
+                f"read ({type(exc).__name__})"
+            )
+            log.exception("%s", message)
             self._notify(ok=False, message=message)
             return False
         self._engine = PolicyEngine(config, self._limiter)
@@ -103,4 +134,4 @@ class PolicyStore:
         """Poll for changes forever (cancel to stop). Polling needs no extra dependency."""
         while True:
             await anyio.sleep(interval_seconds)
-            self.check_for_changes()
+            self.poll()

@@ -36,13 +36,28 @@ dependencies = [
     "httpx2>=2.16,<3",
     # Imported directly (all are already dependencies of mcp).
     "jsonschema>=4.26,<5",
+    # Regular expressions with a time limit: patterns come from untrusted schemas, and
+    # `re` can neither be interrupted nor run beside the event loop.
+    "regex>=2026.11.19",
     "starlette>=1.10,<2",
     "uvicorn>=0.54,<1",
     "anyio>=4.16,<5",
 ]
 
 [project.optional-dependencies]
+# OpenTelemetry export (telemetry.otel in gateway.yaml): `pip install 'veto-mcp[otel]'`.
+# opentelemetry-api is already a dependency of mcp; these add the SDK and the
+# OTLP/HTTP exporter. Without them the gateway runs exactly the same, untraced.
+otel = [
+    "opentelemetry-sdk>=1.45,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45,<2",
+]
 dev = [
+    # The otel extra, so its code path is type-checked and tested.
+    "opentelemetry-sdk>=1.45,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45,<2",
+    # CycloneDX SBOMs of the release (make sbom, release workflow).
+    "cyclonedx-bom>=8.0,<9",
     "pytest>=9.2,<10",
     "pytest-asyncio>=1.4,<2",
     "ruff>=0.17.4,<0.18",
@@ -50,8 +65,14 @@ dev = [
     "pre-commit>=4.7,<5",
     "types-pyyaml>=6.0.12",
     "types-jsonschema>=4.26",
+    "types-regex",
     "pytest-cov>=7.0,<8",
     "pip-audit>=2.10,<3",
+    # Property tests and the fuzz harnesses (tests/fuzz, make fuzz).
+    "hypothesis>=6.170,<7",
+    # Mutation testing of policy/ (make mutate). mutmut 3 forks per mutant and
+    # refuses to start on Windows, so it is only installed elsewhere; CI runs it.
+    "mutmut>=3.8,<4; sys_platform != 'win32'",
     # uv is a dev dependency so the lockfile can be regenerated from inside .venv
     # without a global install.
     "uv>=0.13.7,<0.14",
@@ -119,7 +140,7 @@ docstring-code-format = true
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests", "examples", "scripts", "evals"]
+files = ["src", "tests", "examples", "scripts", "evals", "benchmarks"]
 mypy_path = "src,examples,tests/servers,evals"
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
@@ -143,8 +164,37 @@ pythonpath = ["examples", "tests/servers", "evals"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
 filterwarnings = ["error"]
+# A test running past 5 minutes dumps every thread's stack, so a hang in CI says
+# where it is (one unexplained hang was seen during the end-to-end audit).
+faulthandler_timeout = 300
 markers = [
     "model: needs the real BGE model in .cache/models (skipped if absent, unless MCP_GATEWAY_REQUIRE_MODEL=1)",
+]
+
+# --------------------------------------------------------------------------- #
+# mutmut (make mutate, CI's mutation job): mutation testing of the firewall.
+# mutmut 3 forks per mutant, so it runs on Linux and macOS only.
+# --------------------------------------------------------------------------- #
+[tool.mutmut]
+source_paths = ["src/"]
+only_mutate = ["src/mcp_gateway/policy/*"]
+# Data and folders the selected tests read.
+also_copy = ["bypass-corpus/", "examples/", "evals/", "config/", "docs/", "npm/", "README.md"]
+pytest_add_cli_args = ["-q", "-p", "no:logging"]
+# The fast tests that exercise policy/. Server end-to-end tests start
+# subprocesses and are too slow to run once per mutant.
+pytest_add_cli_args_test_selection = [
+    "tests/test_policy.py",
+    "tests/test_bypass_corpus.py",
+    "tests/test_properties_policy.py",
+    "tests/test_hardening.py",
+    "tests/test_policy_workflow.py",
+    "tests/test_threat_model.py",
+    "tests/test_setup_config.py",
+    "tests/test_config.py",
+    "tests/test_clients.py",
+    "tests/fuzz",
+    "tests/test_invariants.py::test_reloads_never_change_what_the_rate_limit_allows",
 ]
 
 # --------------------------------------------------------------------------- #

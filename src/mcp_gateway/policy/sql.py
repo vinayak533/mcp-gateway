@@ -27,7 +27,14 @@ Rejected in both modes, whatever ``allowed_statements`` says:
 * DDL and session/administration statements (DROP, CREATE, ALTER, PRAGMA,
   ATTACH, SET, GRANT, transactions, ...) and ``SELECT ... INTO``;
 * known dangerous functions (``load_extension``, ``pg_read_file``, ``sleep``, ...);
-* NUL and other control characters.
+* NUL and other control characters;
+* Unicode-escaped identifiers and strings (``U&"..."``): PostgreSQL decodes
+  them, so the name the database runs is not the name checked here;
+* in T-SQL, an unquoted identifier spelled like a statement keyword
+  (``SELECT 1 DELETE FROM t``): SQL Server needs no separator between
+  statements, and sqlglot reads the second one's first word as an alias;
+* in DuckDB, a table name that is a file or a URL (``FROM 'data.csv'``);
+* in Snowflake, a staged file (``FROM @stage/x``) and the ``SYSTEM$`` functions.
 
 This is one layer. sqlglot's grammar is not the database's grammar, so a
 parser differential can exist; the database should also use a read-only role.
@@ -36,6 +43,7 @@ parser differential can exist; the database should also use a read-only role.
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 
 import sqlglot
@@ -46,8 +54,10 @@ from sqlglot.errors import SqlglotError
 from mcp_gateway.policy.models import SqlRule, SqlStatement
 from mcp_gateway.policy.sql_catalog import (
     DANGEROUS_FUNCTIONS,
+    DANGEROUS_FUNCTIONS_BY_DIALECT,
     SAFE_ANONYMOUS_FUNCTIONS,
     SAFE_CLASSES,
+    TSQL_STATEMENT_WORDS,
 )
 
 __all__ = ["DANGEROUS_FUNCTIONS", "check_sql"]
@@ -108,6 +118,35 @@ _SAFE_TYPES: frozenset[type[exp.Expression]] = frozenset(
 )
 
 
+# U&"d\0061ta" / U&'...': a Unicode-escaped identifier or string.
+_UNICODE_ESCAPED = re.compile(r"(?i)(?<![A-Za-z0-9_])U&\s*[\"']")
+# What makes DuckDB treat a table name as a file or URL to read (a replacement scan).
+_FILE_LIKE = re.compile(r"[/\\.:*?\[]")
+
+
+def _dialect_trick(node: exp.Expr, dialect: str) -> str | None:
+    """A construct one database reads differently from sqlglot, or ``None``."""
+    if dialect == "tsql" and isinstance(node, exp.Identifier):
+        name = str(node.name)
+        if not node.args.get("quoted") and name.lower() in TSQL_STATEMENT_WORDS:
+            return (
+                f"{name.upper()} where a name belongs: in T-SQL that starts a second "
+                "statement (quote it as [name] if it really is a name)"
+            )
+    if dialect == "duckdb" and isinstance(node, exp.Table):
+        name = str(node.name)
+        if _FILE_LIKE.search(name):
+            return f"table name {name!r} is a file or URL (DuckDB would read it)"
+    if dialect == "snowflake":
+        if isinstance(node, exp.Table) and isinstance(node.this, exp.Var | exp.Literal):
+            return f"{str(node.this.this)!r} is a staged file, not a table"
+        if isinstance(node, exp.Anonymous):
+            name = str(node.name).lower()
+            if name.startswith("system$") and name != "system$typeof":
+                return f"function {name}() is not allowed"
+    return None
+
+
 def _bad_characters(sql: str) -> str | None:
     for ch in sql:
         if ch in "\t\n\r":
@@ -152,7 +191,21 @@ def _not_in_allowlist(node: exp.Expr, rule: SqlRule) -> str | None:
 
 
 def check_sql(rule: SqlRule, value: object) -> str | None:
-    """``None`` if ``value`` passes ``rule``, else the reason it is denied."""
+    """``None`` if ``value`` passes ``rule``, else the reason it is denied.
+
+    Never raises. sqlglot can fail on odd input with more than ``SqlglotError``
+    (its DuckDB generator raises ``AttributeError`` rendering ``datetime(1)``);
+    whatever it raises, the SQL is denied with a reason of its own.
+    """
+    try:
+        return _check_sql(rule, value)
+    except RecursionError:
+        return "SQL is nested too deeply to check"
+    except Exception as exc:  # deny, never crash, on any parser failure
+        return f"SQL could not be checked ({type(exc).__name__})"
+
+
+def _check_sql(rule: SqlRule, value: object) -> str | None:
     if not isinstance(value, str):
         return f"argument {rule.argument!r} must be a string of SQL"
     if len(value) > rule.max_length:
@@ -160,6 +213,8 @@ def check_sql(rule: SqlRule, value: object) -> str | None:
     bad = _bad_characters(value)
     if bad:
         return f"SQL contains a {bad}"
+    if _UNICODE_ESCAPED.search(value):
+        return 'Unicode-escaped identifiers and strings (U&"...") are not allowed'
 
     dialect = Dialect.get_or_raise(rule.dialect)
     try:
@@ -191,11 +246,18 @@ def check_sql(rule: SqlRule, value: object) -> str | None:
             f"(allowed: {', '.join(sorted(allowed))})"
         )
 
-    denied_functions = DANGEROUS_FUNCTIONS | {f.lower() for f in rule.deny_functions}
+    denied_functions = (
+        DANGEROUS_FUNCTIONS
+        | DANGEROUS_FUNCTIONS_BY_DIALECT.get(rule.dialect, frozenset())
+        | {f.lower() for f in rule.deny_functions}
+    )
     for node in root.walk():
         # The denylist, in both modes.
         if isinstance(node, _ALWAYS_DENIED):
             return f"{type(node).__name__.upper()} is not allowed in SQL"
+        trick = _dialect_trick(node, rule.dialect)
+        if trick:
+            return trick
         kind = next((k for t, k in _NESTED_STATEMENTS.items() if isinstance(node, t)), None)
         if kind is not None and kind not in allowed:
             return f"a nested {kind.upper()} is not allowed"

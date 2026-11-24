@@ -88,6 +88,20 @@ $tasks = [ordered]@{
     'audit-deps'  = {
         Invoke-Step "$Bin\pip-audit.exe" @('--strict', '--require-hashes', '--disable-pip', '--cache-dir', '.cache/pip-audit', '-r', 'requirements.lock')
     }
+    sbom      = {
+        New-Item -ItemType Directory -Force dist | Out-Null
+        Invoke-Step "$Bin\cyclonedx-py.exe" @('requirements', 'requirements.lock', '--of', 'JSON', '-o', 'dist\sbom.cdx.json')
+    }
+    fuzz      = {
+        $env:HYPOTHESIS_PROFILE = 'fuzz'
+        if (-not $env:FUZZ_EXAMPLES) { $env:FUZZ_EXAMPLES = '20000' }
+        Invoke-Step "$Bin\pytest.exe" @('-q', '-p', 'no:cacheprovider', 'tests\fuzz',
+            'tests\test_properties_policy.py', 'tests\test_properties_sanitize.py')
+    }
+    # mutmut 3 forks for every mutant and does not start on Windows: run `make mutate`
+    # in WSL, or let CI's weekly mutation job (.github/workflows/prove.yml) run it.
+    mutate    = { throw "mutmut does not run on Windows; use WSL (make mutate) or CI's mutation job" }
+    bench     = { Invoke-Step $Py @('benchmarks\bench.py', '--out', 'docs\benchmarks.md') }
     'eval-search' = { Invoke-Step $Py @('evals\search_eval.py', '--out', 'docs\search-eval.md') }
     docker    = { Invoke-Step 'docker' @('build', '-t', 'mcp-gateway:latest', '.') }
     run       = { Invoke-Step $Py @('-m', 'mcp_gateway') }

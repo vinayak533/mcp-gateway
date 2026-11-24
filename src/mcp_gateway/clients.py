@@ -591,15 +591,24 @@ def import_servers(
 # --------------------------------------------------------------------------- #
 # The gateway's own entry
 # --------------------------------------------------------------------------- #
+_ARCHIVE = re.compile(r"archive-v[0-9]+")
+"""The folder uv keeps unpacked environments in, inside its cache."""
+
+
 def _ephemeral_launcher(executable: str, prefix: Path) -> list[str] | None:
     """``uvx`` / ``pipx run`` when this process runs from their throwaway environments.
 
-    uvx runs from uv's cache (``.../uv/cache/archive-v0/<hash>/``). ``pipx run``
-    uses a venv with ``pipx_metadata.json`` directly in ``<PIPX_HOME>/.cache/``;
-    a lasting ``pipx install`` is in ``venvs/`` instead and is used as it is.
+    uvx runs from uv's cache (``<cache>/archive-v0/<hash>/``), wherever
+    ``UV_CACHE_DIR`` puts it: recognised by that layout and the ``CACHEDIR.TAG``
+    uv writes at the cache root, or by the default ``.../uv/...`` location.
+    ``pipx run`` uses a venv with ``pipx_metadata.json`` directly in
+    ``<PIPX_HOME>/.cache/``; a lasting ``pipx install`` is in ``venvs/`` instead
+    and is used as it is.
     """
     normal = executable.replace("\\", "/").lower()
     if "/archive-v" in normal and "/uv/" in normal:
+        return ["uvx", "veto-mcp"]
+    if _ARCHIVE.fullmatch(prefix.parent.name) and (prefix.parent.parent / "CACHEDIR.TAG").is_file():
         return ["uvx", "veto-mcp"]
     if prefix.parent.name == ".cache" and (prefix / "pipx_metadata.json").is_file():
         return ["pipx", "run", "veto-mcp"]

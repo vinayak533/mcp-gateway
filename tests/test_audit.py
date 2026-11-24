@@ -17,6 +17,7 @@ from mcp_gateway.audit import (
     AuditLog,
     Metrics,
     Redactor,
+    audit_files,
     line_hash,
     verify_chain,
 )
@@ -169,6 +170,43 @@ def test_the_chain_runs_on_across_rotation(tmp_path: Path, backups: int, complet
         assert report.entries == 100
 
 
+def test_rotation_records_the_history_it_drops(tmp_path: Path) -> None:
+    """When rotation overwrites the oldest file, the next entry names the hash it ends with."""
+    log = AuditLog(tmp_path / "audit.jsonl", max_bytes=2048, backup_count=2)
+    for i in range(100):
+        log.write("call", i=i, padding="x" * 50)
+    oldest = audit_files(log.path)[0]
+    first_prev = lines(oldest)[0]["prev"]
+    every = [entry for file in audit_files(log.path) for entry in lines(file)]
+    assert first_prev in {e.get("history_dropped_through") for e in every}
+    report = verify_chain(log.path)
+    assert report.ok, report.problems
+    assert report.complete_history is False
+
+
+def test_removing_the_oldest_entries_is_found(tmp_path: Path) -> None:
+    """Without a rotation record, a first entry that does not start the chain was cut."""
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(6):
+        log.write("call", i=i)
+    raw = raw_lines(log.path)
+    log.path.write_bytes(b"\n".join(raw[2:]) + b"\n")
+    report = verify_chain(log.path)
+    assert not report.ok
+    assert "oldest entries were removed" in report.problems[0]
+
+
+def test_deleting_the_oldest_rotated_file_is_found(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl", max_bytes=2048, backup_count=20)
+    for i in range(100):
+        log.write("call", i=i, padding="x" * 50)
+    assert verify_chain(log.path).ok
+    audit_files(log.path)[0].unlink()
+    report = verify_chain(log.path)
+    assert not report.ok
+    assert "oldest entries were removed" in report.problems[0]
+
+
 def test_a_restarted_gateway_resumes_the_chain(tmp_path: Path) -> None:
     AuditLog(tmp_path / "audit.jsonl").write("gateway.start")
     AuditLog(tmp_path / "audit.jsonl").write("gateway.start")
@@ -209,6 +247,62 @@ def test_a_cut_off_tail_is_not_detectable(tmp_path: Path) -> None:
     report = verify_chain(log.path)
     assert report.ok
     assert report.last_hash != line_hash(raw[-1])  # the hash kept elsewhere would show it
+
+
+def test_a_cut_off_tail_is_found_against_a_hash_noted_earlier(tmp_path: Path) -> None:
+    """With the hash `verify` printed earlier, a cut through that entry is found."""
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(5):
+        log.write("call", i=i)
+    noted = verify_chain(log.path).last_hash
+    assert noted is not None
+    for i in range(5, 8):
+        log.write("call", i=i)
+    raw = raw_lines(log.path)
+    assert verify_chain(log.path, expect=[noted]).ok  # nothing cut: the noted entry is there
+    log.path.write_bytes(b"\n".join(raw[:6]) + b"\n")  # cut after the noted entry: still there
+    assert verify_chain(log.path, expect=[noted]).ok
+    log.path.write_bytes(b"\n".join(raw[:4]) + b"\n")  # cut through it
+    report = verify_chain(log.path, expect=[noted])
+    assert not report.ok
+    assert "not in the log" in report.problems[0]
+    assert noted[:16] in report.problems[0]
+
+
+def test_a_rewritten_log_is_found_against_a_hash_noted_earlier(tmp_path: Path) -> None:
+    """A fresh, self-consistent chain passes on its own but not against the old hash."""
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(4):
+        log.write("call", i=i)
+    noted = verify_chain(log.path).last_hash
+    assert noted is not None
+    log.path.unlink()
+    forged = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(4):
+        forged.write("call", i=i, status="allowed")
+    assert verify_chain(log.path).ok
+    assert not verify_chain(log.path, expect=[noted]).ok
+
+
+def test_audit_verify_cli_checks_noted_hashes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    for i in range(4):
+        log.write("call", i=i)
+    noted = verify_chain(log.path).last_hash
+    assert noted is not None
+    log.write("call", i=4)
+    args = ["audit", "verify", "--audit-log", str(log.path), "--expect", noted]
+    assert main(args) == 0
+    assert "1 noted hash(es) found" in capsys.readouterr().out
+    raw = raw_lines(log.path)
+    log.path.write_bytes(b"\n".join(raw[:3]) + b"\n")
+    assert main([*args, "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False
+    assert out["expected_missing"] == [noted]
+    assert main(["audit", "verify", "--audit-log", str(log.path), "--expect", "nothex"]) == 2
 
 
 def test_a_line_cut_short_by_a_crash_is_ended_and_chained(tmp_path: Path) -> None:

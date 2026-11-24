@@ -106,8 +106,15 @@ class FastEmbedEmbedder:
         # Progress bars would be written to stderr as hundreds of partial lines, which
         # is where MCP clients collect the gateway's log; the gateway logs progress itself.
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-        # Imported lazily: onnxruntime is heavy and `--check` should stay fast.
-        from fastembed import TextEmbedding  # noqa: PLC0415
+        # Imported lazily: onnxruntime is heavy and `--check` should stay fast. A native
+        # library that does not load here (a missing C++ runtime, an unsupported CPU) must
+        # cost semantic search, not the gateway.
+        try:
+            from fastembed import TextEmbedding  # noqa: PLC0415
+        except (ImportError, OSError) as exc:
+            raise ModelUnavailableError(
+                f"the embedding library cannot be loaded ({str(exc)[:200]})"
+            ) from exc
 
         _quiet_fastembed()
         self._name = model_name

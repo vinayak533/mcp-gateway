@@ -26,3 +26,12 @@ repos:
         types_or: [python, pyi]
         pass_filenames: false
         require_serial: true
+      # Known attack payloads with their expected verdicts (bypass-corpus/).
+      # Under a second, so it runs on every commit, whatever changed.
+      - id: bypass-corpus
+        name: bypass corpus
+        entry: python scripts/venv_run.py pytest -q -p no:cacheprovider tests/test_bypass_corpus.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        require_serial: true

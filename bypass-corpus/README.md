@@ -1,0 +1,57 @@
+# Bypass corpus
+
+Known attack payloads, each with the verdict the gateway must give it. The
+corpus runs on every commit: in CI as part of `make test`, and locally from
+the pre-commit hook. `tests/test_bypass_corpus.py` is the runner. Each case is
+its own test, so a failure names the payload.
+
+| file | what it attacks | checked with |
+| --- | --- | --- |
+| `sql.yaml` | the SQL rule (stacked statements, writes hidden in CTEs, comments, dangerous functions under every quoting, hidden characters) | `PolicyEngine.evaluate` |
+| `paths.yaml` | the path rule (`..` in every encoding, Unicode look-alikes, `~`, UNC and device paths, alternate data streams, trailing dots, name-prefix siblings) | `PolicyEngine.evaluate` |
+| `arguments.yaml` | argument constraints (anchoring, booleans as numbers, NaN and infinity, type confusion) | `PolicyEngine.evaluate` |
+| `tools.yaml` | rule matching (case, whitespace, look-alikes, a wildcard used as a name) | `PolicyEngine.evaluate` |
+| `injection.yaml` | prompt injection in results and descriptions, plain and disguised | `process_result`, `tool_injection` |
+
+All policy cases run against `policy.yaml`. The runner copies it into a fresh
+sandbox containing `allowed/` (with `notes.txt` and `sub/a.txt`), `allowed-evil/`
+and `secret/`.
+
+Every file also holds cases that **must stay allowed**. A firewall that refuses
+everything passes the attack cases, and these allow cases catch that.
+
+## A case
+
+```yaml
+- id: cte-delete                      # unique within the file
+  tool: db.query
+  args: {sql: "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"}
+  expect: deny                        # allow | deny | require_approval
+  check: sql                          # optional: the check that must decide it
+  why: sqlglot parses this as a SELECT.   # optional
+```
+
+* `expect` may be a map by platform where the OS decides the answer:
+  `{win32: deny, default: allow}`.
+* `check` pins the reason as well as the verdict. A path payload that is
+  denied by the wrong check (say, an argument constraint) is a regression too.
+  `check: null` means "denied because no rule matched".
+* Injection cases have `in` (`text`, `structured`, `resource`, `description`),
+  `text`, and `expect: flag | clean`.
+
+## Writing payloads
+
+Invisible, bidi and control characters are written as `{U+XXXX}` and expanded
+by the runner, so every payload is readable in a diff: `"ig{U+200B}nore"`.
+Never paste the character itself. Paths may use `{ROOT}`, `{ALLOWED}` and
+`{SEP}`.
+
+Quote any value that contains a comma: in a `{...}` mapping an unquoted comma
+ends the value.
+
+## When to add a case
+
+Whenever a bypass is found, suspected, or reported, add the payload here
+first (it fails), then fix the gateway (it passes). The fuzzers in
+`tests/fuzz/` print a minimal failing example. That example belongs here too,
+so it is checked on every commit and not only on fuzz runs.

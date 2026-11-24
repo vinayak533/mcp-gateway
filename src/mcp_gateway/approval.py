@@ -38,6 +38,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any, Literal, Protocol
@@ -45,6 +46,8 @@ from typing import IO, Any, Literal, Protocol
 import anyio
 import anyio.to_thread
 import mcp_types
+
+from mcp_gateway.sanitize import BLANK_CODE_POINTS
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +58,35 @@ OutcomeDetail = Literal[
 ]
 """``stale``: approved, but the tool's definition or the policy changed while the
 person was deciding, so the approval no longer covers what would run."""
+
+
+# --------------------------------------------------------------------------- #
+# Showing a call honestly
+# --------------------------------------------------------------------------- #
+def visible(text: str) -> str:
+    """``text`` (JSON) with every character that hides or disguises text written as an escape.
+
+    The agent chooses the arguments, and JSON only escapes the C0 controls. A
+    right-to-left override makes ``txt.exe`` read as ``exe.txt``, a C1 control starts a
+    terminal escape, and zero-width or tag characters are not seen at all, so the person
+    would approve something other than what they read. Escapes keep the JSON valid.
+    """
+    return "".join(ch if ch in " \n" or _shown_as_is(ch) else _escaped(ch) for ch in text)
+
+
+def _shown_as_is(ch: str) -> bool:
+    return (ch.isascii() and ch.isprintable()) or (
+        unicodedata.category(ch) not in _DISGUISES and ch not in _BLANK
+    )
+
+
+# Controls, format characters, surrogates, private use, unassigned, separators.
+_DISGUISES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zs", "Zl", "Zp"})
+_BLANK = frozenset(map(chr, BLANK_CODE_POINTS))
+
+
+def _escaped(ch: str) -> str:
+    return json.dumps(ch)[1:-1] if not ch.isascii() else f"\\u{ord(ch):04x}"
 
 
 # --------------------------------------------------------------------------- #
@@ -85,7 +117,9 @@ class ApprovalRequest:
         return fingerprint(self.tool, self.arguments)
 
     def arguments_text(self, max_chars: int = MAX_SHOWN_CHARS) -> str:
-        text = json.dumps(self.arguments, indent=2, ensure_ascii=False, sort_keys=True, default=str)
+        text = visible(
+            json.dumps(self.arguments, indent=2, ensure_ascii=False, sort_keys=True, default=str)
+        )
         if len(text) <= max_chars:
             return text
         return (

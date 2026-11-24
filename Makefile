@@ -1,7 +1,7 @@
 # Task runner for Linux / macOS (and Windows with GNU make). On Windows without
 # make, use .\make.ps1 <target>, which mirrors these targets.
 .DEFAULT_GOAL := help
-.PHONY: help setup deps node hooks models lock lint format typecheck test coverage check audit-deps eval-search run check-config list-tools inspect inspect-example docker clean
+.PHONY: help setup deps node hooks models lock lint format typecheck test coverage check audit-deps sbom fuzz mutate bench eval-search run check-config list-tools inspect inspect-example docker clean
 
 # uv creates and manages .venv. Any uv on PATH will do. With none, get a private
 # copy without a global install:
@@ -75,7 +75,26 @@ check: lint typecheck test ## All quality gates
 audit-deps: ## Scan the locked dependencies for known vulnerabilities
 	$(BIN)/pip-audit --strict --require-hashes --disable-pip --cache-dir .cache/pip-audit -r requirements.lock
 
-eval-search: ## Measure tool-search accuracy/latency/memory -> docs/search-eval.md
+sbom: ## CycloneDX SBOM of the locked dependencies -> dist/sbom.cdx.json
+	mkdir -p dist
+	$(BIN)/cyclonedx-py requirements requirements.lock --of JSON -o dist/sbom.cdx.json
+
+FUZZ_EXAMPLES ?= 20000
+fuzz: ## Long fuzz run of the SQL/path parsers and the property tests (FUZZ_EXAMPLES per test)
+	HYPOTHESIS_PROFILE=fuzz FUZZ_EXAMPLES=$(FUZZ_EXAMPLES) $(BIN)/pytest -q -p no:cacheprovider \
+		tests/fuzz tests/test_properties_policy.py tests/test_properties_sanitize.py
+
+MUTATION_MIN ?= 0
+mutate: ## Mutation testing of policy/ with mutmut (Linux/macOS); prints the score
+	rm -rf mutants
+	HYPOTHESIS_PROFILE=mutation $(BIN)/mutmut run
+	$(BIN)/mutmut export-cicd-stats
+	$(PY) scripts/mutation_score.py --min $(MUTATION_MIN)
+
+bench: ## Cold start, index build, search and per-call overhead -> docs/benchmarks.md
+	$(PY) benchmarks/bench.py --out docs/benchmarks.md
+
+eval-search: ## Search accuracy at 50/200/1000 tools, semantic vs keyword vs hybrid -> docs/search-eval.md
 	$(PY) evals/search_eval.py --out docs/search-eval.md
 
 run: ## Run the gateway over stdio

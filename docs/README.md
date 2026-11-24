@@ -6,7 +6,12 @@
 | [configuration.md](configuration.md) | every setting in `gateway.yaml`, environment variables, audit entry fields |
 | [policies.md](policies.md) | how decisions are made, the rule reference, what SQL/path rules reject, recipes |
 | [agents.md](agents.md) | Inspector, Claude Code, Claude Desktop, LangGraph, HTTP, the system prompt, the 20-request trial |
+| [operations.md](operations.md) | health states, /livez /readyz /metrics, OpenTelemetry, JSON logs, error codes, graceful shutdown |
+| [versioning.md](versioning.md) | the semantic versioning policy: what is public interface, what counts as breaking |
+| [releasing.md](releasing.md) | how a release is built, signed and published, and how to verify one |
 | [threat-model.md](threat-model.md) | assets, trust boundaries, attackers, threats with mitigations and tests, out of scope |
 | [limitations.md](limitations.md) | an honest list of what the gateway does not do |
-| [search-eval.md](search-eval.md) | generated: tool-search accuracy, latency and memory for bge-small vs bge-base |
+| [testing.md](testing.md) | how the firewall is proven: property tests, fuzzers, bypass corpus, invariants, mutation testing |
+| [search-eval.md](search-eval.md) | generated: tool-search accuracy at 50 / 200 / 1000 tools (semantic, keyword, hybrid), and bge-small vs bge-base |
+| [benchmarks.md](benchmarks.md) | generated: cold start, index build, search latency, per-call overhead, policy check cost |
 | [roadmap.md](roadmap.md) | the phase-by-phase build plan, with what is done and what is left |

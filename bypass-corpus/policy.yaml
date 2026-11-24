@@ -1,0 +1,60 @@
+# The policy every corpus case is checked against (tests/test_bypass_corpus.py).
+#
+# The runner copies this file into a fresh sandbox, next to:
+#   allowed/            the one folder file tools may touch (notes.txt, sub/a.txt)
+#   allowed-evil/       shares a name prefix with allowed/
+#   secret/             outside
+# so `allowed_dirs: [allowed]` below resolves to the sandbox's folder.
+version: 1
+default: deny
+
+servers:
+  db: {sql_dialect: sqlite}
+  pg: {sql_dialect: postgres}
+  my: {sql_dialect: mysql}
+  ms: {sql_dialect: tsql}
+  duck: {sql_dialect: duckdb}
+
+rules:
+  # SQL: read-only, denylist mode (anything not known to be dangerous).
+  - tool: db.query
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], max_length: 2000}
+
+  # SQL: read-only, allowlist mode (only constructs known to be safe).
+  - tool: db.strict_query
+    decision: allow
+    sql: {argument: sql, mode: allowlist}
+
+  - tool: db.drop_table
+    decision: deny
+    reason: Destructive.
+
+  # Everything else on db needs a person.
+  - tool: db.*
+    decision: require_approval
+
+  # Other dialects (added by the end-to-end audit): the same two modes each.
+  - {tool: pg.query, decision: allow, sql: {argument: sql, allowed_statements: [select]}}
+  - {tool: pg.strict_query, decision: allow, sql: {argument: sql, mode: allowlist}}
+  - {tool: my.query, decision: allow, sql: {argument: sql, allowed_statements: [select]}}
+  - {tool: my.strict_query, decision: allow, sql: {argument: sql, mode: allowlist}}
+  - {tool: ms.query, decision: allow, sql: {argument: sql, allowed_statements: [select]}}
+  - {tool: ms.strict_query, decision: allow, sql: {argument: sql, mode: allowlist}}
+  - {tool: duck.query, decision: allow, sql: {argument: sql, allowed_statements: [select]}}
+  - {tool: duck.strict_query, decision: allow, sql: {argument: sql, mode: allowlist}}
+
+  # Paths.
+  - tool: files.read
+    decision: allow
+    paths:
+      - {argument: path, allowed_dirs: [allowed]}
+
+  # Arguments.
+  - tool: weather.get
+    decision: allow
+    arguments:
+      city: {required: true, max_length: 40, pattern: "[A-Za-z .'-]+"}
+      days: {minimum: 1, maximum: 7}
+      units: {allowed_values: [metric, imperial]}
+      level: {allowed_values: [1, 2]}

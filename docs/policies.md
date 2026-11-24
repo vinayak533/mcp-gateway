@@ -1,9 +1,10 @@
 # Writing policies
 
 `config/policies.yaml` decides every call. It is deterministic (no LLM),
-default-deny, and hot-reloaded: save the file and the next call uses it (an
-invalid file is rejected and the previous policy stays in force; check with
-`veto-mcp --check`).
+default-deny, and hot-reloaded: save the file and it is in force within two
+checks (about 4 seconds by default; the gateway waits until the file has
+stopped changing, so a half-written save is never loaded). An invalid file is
+rejected and the previous policy stays in force; check with `veto-mcp --check`.
 
 ## How a decision is made
 
@@ -48,7 +49,8 @@ rules:
       name:
         required: true
         max_length: 80           # strings: characters; other values: JSON length
-        pattern: "[a-z]+"        # regex, must match the WHOLE value (strings only)
+        pattern: "[a-z]+"        # regex, must match the WHOLE value (strings only); a
+                                 # match that takes over 0.25 s is a denial
         allowed_values: [a, b]   # exact match; true is not 1
         minimum: 1               # numbers only; booleans are not numbers
         maximum: 100
@@ -99,10 +101,23 @@ Always, whatever `allowed_statements` says:
 - statements of a disallowed kind **anywhere in the tree**, e.g.
   `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x` under
   `allowed_statements: [select]`;
-- dangerous functions: `load_extension`, `readfile`, `writefile`,
-  `pg_read_file`, `pg_sleep`, `lo_import`, `dblink`, `load_file`, `sleep`,
-  `benchmark`, `xp_cmdshell`, `openrowset` and more, plus `deny_functions`;
-- NUL, control and invisible characters.
+- dangerous functions: `load_extension`, `readfile`, `writefile`, `fsdir`,
+  `pg_read_file`, `pg_sleep` (and `_for`/`_until`), `lo_import` and the other
+  large-object functions, `dblink*`, `query_to_xml` and its family, `nextval`,
+  advisory locks, `pg_reload_conf`, `load_file`, `sleep`, `benchmark`, `get_lock`,
+  `xp_cmdshell`, `openrowset`, `openquery` and more (the full list is
+  `policy/sql_catalog.py`), plus `deny_functions`. In denylist mode a function
+  nobody listed still passes: that is what `mode: allowlist` is for;
+- NUL, control and invisible characters;
+- Unicode-escaped identifiers and strings (`U&"..."`): PostgreSQL decodes them,
+  so the function it runs is not the name that was checked;
+- in T-SQL, an unquoted identifier spelled like a statement keyword:
+  `SELECT 1 DELETE FROM t` is two statements to SQL Server (no separator
+  needed) but one `SELECT` with an alias to the parser. Quote real names:
+  `[delete]`;
+- in DuckDB, a table name that is a file or URL (`FROM 'data.csv'`,
+  `FROM "s3://..."`), and the functions that read files, the environment or
+  run SQL given as text (`read_csv`, `read_text`, `glob`, `getenv`, `query`, ...).
 
 **`mode: allowlist`** goes further: the query must be one `SELECT` (or a
 `UNION` of them, or a subquery), and every node of its tree must be a construct
@@ -122,16 +137,22 @@ database's parser.
 
 - non-strings, empty values, values over 4096 characters;
 - NUL, control and invisible/bidi characters;
-- percent-encoding (`%2e%2e%2f`, also double-encoded);
+- percent-encoding (`%2e%2e%2f`, `%u002e`, also double-encoded);
 - any `..` segment, with `/` or `\`, also after Unicode NFKC normalisation
   (fullwidth `．．／`);
-- Windows device names (`NUL`, `CON.txt`, ...), alternate data streams
+- Windows device names (`NUL`, `CON.txt`, `CONIN$`, ...), alternate data streams
   (`file:stream`), UNC and device paths (`\\server\share`, `\\?\C:\`);
-- a leading `~` (`~/.ssh/id_rsa`, `~root`): the check would read it as a
+- a leading `~` (`~/.ssh/id_rsa`, `~root`, also `./~/...`): the check would read it as a
   folder named `~`, but many servers (server-filesystem among them) expand it
   to a home folder;
 - a segment ending in a dot or a space (`secret.txt.`, `dir /x`): Windows
   strips those, so the name checked would not be the name opened;
+- Unicode whitespace other than the plain space (U+1680, U+2028, ...): a
+  server that trims its input would open a different path;
+- variable and command syntax (`$HOME`, `${X}`, `$(cmd)`, backticks,
+  `%USERPROFILE%`): a server or its shell may expand it after the check;
+- drive-relative paths (`C:name`): Windows resolves them against that
+  drive's current folder, not the allowed one;
 - anything whose real path (symlinks and junctions followed) is not inside an
   allowed dir. "Inside" is decided by **file identity**: the target, or one of
   its existing parent folders, must be the very same folder as an allowed one.
@@ -216,7 +237,7 @@ the AI, in that order. Gateway-wide defaults are in `gateway.yaml`
 
 | Field | Values | Effect |
 | --- | --- | --- |
-| `redact` | `secrets`, `pii` | `secrets`: token-shaped strings (`sk-...`, `ghp_...`, AWS keys, JWTs, private keys) and the secret values in gateway.yaml become `[REDACTED:secret]`. `pii`: emails, card numbers that pass the Luhn check, US SSNs (`123-45-6789`) and phone numbers become `[REDACTED:email]` and so on. The audit entry counts what was hidden |
+| `redact` | `secrets`, `pii` | `secrets`: token-shaped strings (`sk-...`, `ghp_...`, AWS keys, JWTs, private keys), the value in `password=...`, `DB_PASSWORD: '...'`, `"api_key": "..."` and the like (the name is kept) and the secret values in gateway.yaml become `[REDACTED:secret]`. `pii`: emails, card numbers that pass the Luhn check, US SSNs (`123-45-6789`) and phone numbers become `[REDACTED:email]` and so on. The audit entry counts what was hidden |
 | `max_bytes` | 1024 or more | results above it are cut (text kept up to about half the limit, other blocks replaced by a note) |
 | `injection` | `flag` (default), `strip`, `block` | `flag`: a warning is put in front. `strip`: the lines that look like instructions are removed, then the result is checked again and blocked if anything is still found. `block`: the agent gets an error saying the tool **ran** but its result was withheld, so it does not run it again |
 
@@ -351,6 +372,10 @@ draft with one rule per tool that was called:
   why: it runs shell commands, it wrote SQL (or its name says it does), it
   touched paths outside the project, or its name says it deletes, sends or
   publishes something. It is never set to `allow`: that is your call;
+- a tool the gateway **refused every time** (denied, or blocked because its
+  definition changed) is also flagged `# REVIEW never ran`: those entries are
+  attempts, not behaviour, and an attempt may be a prompt injection trying a
+  tool nobody allowed;
 - what the current policy chose on purpose is kept: a tool whose latest call
   hit an explicit `deny` rule stays `deny`, and one under a `require_approval`
   rule (other than the default) stays at least `require_approval`.

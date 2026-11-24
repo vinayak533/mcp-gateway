@@ -10,18 +10,16 @@ from __future__ import annotations
 
 import json
 import math
-import re
-from functools import lru_cache
 from typing import Any
 
 from mcp_gateway.policy.models import ArgumentConstraint
+from mcp_gateway.safe_regex import RegexTimeoutError, fullmatch
 
 MISSING: Any = object()
 
 
-@lru_cache(maxsize=256)
-def _compiled(pattern: str) -> re.Pattern[str]:
-    return re.compile(pattern)
+PATTERN_SECONDS = 0.25
+"""The pattern is the policy author's, but the value is the agent's: no match may stall us."""
 
 
 def _is_number(value: object) -> bool:
@@ -54,18 +52,25 @@ def check_argument(name: str, rule: ArgumentConstraint, value: object) -> str | 
         return None
 
     if rule.max_length is not None:
-        length = (
-            len(value)
-            if isinstance(value, str)
-            else len(json.dumps(value, ensure_ascii=False, default=str))
-        )
+        try:
+            length = (
+                len(value)
+                if isinstance(value, str)
+                else len(json.dumps(value, ensure_ascii=False, default=str))
+            )
+        except (RecursionError, ValueError):
+            return f"argument {name!r} is nested too deeply to check"
         if length > rule.max_length:
             return f"argument {name!r} is longer than {rule.max_length} characters"
 
     if rule.pattern is not None:
         if not isinstance(value, str):
             return f"argument {name!r} must be a string"
-        if _compiled(rule.pattern).fullmatch(value) is None:
+        try:
+            matches = fullmatch(rule.pattern, value, PATTERN_SECONDS)
+        except RegexTimeoutError:
+            return f"argument {name!r} took too long to check against the allowed pattern"
+        if not matches:
             return f"argument {name!r} does not match the allowed pattern"
 
     if rule.allowed_values is not None and not any(
@@ -74,11 +79,22 @@ def check_argument(name: str, rule: ArgumentConstraint, value: object) -> str | 
         return f"argument {name!r} is not one of the allowed values"
 
     if rule.minimum is not None or rule.maximum is not None:
-        if not _is_number(value) or not math.isfinite(float(value)):  # type: ignore[arg-type]
+        number = _finite(value)
+        if number is None:
             return f"argument {name!r} must be a finite number"
-        number = float(value)  # type: ignore[arg-type]
         if rule.minimum is not None and number < rule.minimum:
             return f"argument {name!r} is below the minimum {rule.minimum:g}"
         if rule.maximum is not None and number > rule.maximum:
             return f"argument {name!r} is above the maximum {rule.maximum:g}"
     return None
+
+
+def _finite(value: Any) -> float | None:
+    """``value`` as a finite float, or None (not a number, NaN, infinite, or too big)."""
+    if not _is_number(value):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an int beyond the float range, such as 10**400
+        return None
+    return number if math.isfinite(number) else None

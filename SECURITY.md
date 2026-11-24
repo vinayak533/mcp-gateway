@@ -33,5 +33,38 @@ Especially welcome: policy bypasses (SQL, paths, arguments, rate limits),
 ways to run a call without an audit entry, ways to approve a call the person
 did not see, secret leaks into logs, and fail-open behaviour on errors.
 
-Bypass reports become permanent regression tests in `tests/test_policy.py` or
-`tests/test_server.py`.
+Bypass reports become permanent regression tests in `bypass-corpus/`,
+`tests/test_policy.py` or `tests/test_server.py`.
+
+If you cannot use GitHub's form, open an issue that says only "security
+contact requested" (no details) and you will be given a private channel.
+
+## Disclosure
+
+Coordinated: please give us 90 days (or until a fix ships, if sooner) before
+publishing. Fixed vulnerabilities get a GitHub Security Advisory (and a CVE
+when one applies) and a **Security** entry in `CHANGELOG.md`. A fix may tighten
+policy behaviour in a patch release; see [docs/versioning.md](docs/versioning.md).
+
+## Verifying what you install
+
+Every release from 0.2.0 on is built by GitHub Actions from a tag, never on a
+laptop, and ships with:
+
+- **Sigstore signatures** (`*.sigstore.json` on the GitHub release) for the
+  sdist, wheel and SBOMs;
+- **PEP 740 attestations** on PyPI (trusted publishing, no API tokens exist);
+- **GitHub build-provenance attestations** for the dists and the container
+  image (`gh attestation verify ...`);
+- **CycloneDX SBOMs** of the runtime dependencies and of the full lockfile;
+- a container image whose base images are pinned by digest, with buildx
+  provenance and SBOM attached.
+
+How to check each one: [docs/releasing.md](docs/releasing.md#verifying-a-release-users).
+
+## Supply chain
+
+Dependencies are locked with hashes (`uv.lock`), scanned by `pip-audit` in CI,
+and updated by Dependabot; every GitHub Action is pinned to a commit SHA. The
+[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/vinayak533/mcp-gateway)
+runs weekly.
