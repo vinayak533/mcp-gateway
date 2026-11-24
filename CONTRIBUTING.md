@@ -61,17 +61,34 @@ The pre-commit hooks run ruff and mypy from `.venv`.
 | `test_audit.py` | audit entries, redaction, rotation, metrics |
 | `test_server.py` | the whole gateway through an MCP client, incl. hostile servers |
 | `test_e2e.py` | the real process over stdio with the real model (`model` marker) |
+| `test_operability.py` | structured errors, JSON reports, health, backoff, /metrics, OpenTelemetry, shutdown |
 
 Tests marked `model` need `.cache/models` (`make models`); they skip locally
 without it and fail in CI (`MCP_GATEWAY_REQUIRE_MODEL=1`).
 
+## Changelog and versions
+
+Every user-visible change adds a line under `## [Unreleased]` in
+`CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)), in
+one of Added, Changed, Deprecated, Removed, Fixed or Security. Mark breaking
+changes **breaking** and say how to adapt. What counts as breaking is in
+[docs/versioning.md](docs/versioning.md).
+
 ## Releasing
 
-1. Update `__version__` in `src/mcp_gateway/__init__.py` and `version` in
-   `pyproject.toml`, and move the `Unreleased` notes in `CHANGELOG.md` under the
-   new version.
-2. Merge to `main`, then tag: `git tag v0.1.0 && git push origin v0.1.0`.
-3. The release workflow checks the tag matches the version, builds the sdist and
-   wheel, smoke-tests the wheel in a clean environment, and creates the GitHub
-   release. PyPI publishing runs only if the `PUBLISH_TO_PYPI` repository
-   variable is `true` and trusted publishing is configured.
+Maintainers only: [docs/releasing.md](docs/releasing.md). Releases are built,
+signed and published by `.github/workflows/release.yml` from a tag; nothing is
+uploaded from a developer machine.
+
+## CI
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `ci.yml` | push, PR | lint, mypy, tests + coverage on Linux, macOS, Windows x py3.11-3.13; pip-audit |
+| `docker.yml` | PR (image inputs), main, nightly | build on amd64 and arm64, smoke-test `--check`, `--list-tools`, HTTP probes, SIGTERM |
+| `nightly.yml` | nightly | tests with the newest allowed dependencies (3 OSes) and the oldest allowed direct ones |
+| `prove.yml` | nightly / weekly | long fuzz runs; mutation testing of `policy/` |
+| `scorecard.yml` | weekly, main | OpenSSF Scorecard |
+| `release.yml` | `v*` tag | build, SBOM, sign, attest, GitHub release, PyPI (gated), image |
+
+Actions are pinned to commit SHAs (Dependabot bumps them); keep it that way.

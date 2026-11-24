@@ -1,0 +1,142 @@
+# Operating the gateway
+
+Health, metrics, traces, logs, errors and shutdown. Everything here is on by
+default except OpenTelemetry export, which needs an extra package.
+
+## Health states
+
+`gateway://status` (an MCP resource), `/readyz` and the `veto_mcp_health`
+metric report one of:
+
+| State | Meaning | `/readyz` |
+| --- | --- | --- |
+| `starting` | connecting to the downstream servers | 503 |
+| `healthy` | every server connected, audit log writable | 200 |
+| `degraded` | still serving, but a server is reconnecting or failed, a tool is blocked for a changed definition, or the last policy reload was rejected | 200 |
+| `unhealthy` | nothing can run: the audit log cannot be written, or every server was given up | 503 |
+| `draining` | shutting down; new calls are refused | 503 |
+
+The status resource also lists the reasons, and for each server: `state`,
+`failures` (attempts failed in a row), `max_attempts`, `retry_in_seconds`
+(while in `backoff`), `restarts`, `state_since`, `last_error`, `last_error_at`.
+Every state change is also an audit entry:
+
+```json
+{"event": "downstream.state", "server": "sqlite", "state": "backoff",
+ "reason": "server closed the connection", "failures": 2, "max_attempts": 5,
+ "retry_in_s": 1.0}
+```
+
+A server in `failed` is not retried again; restart the gateway after fixing it.
+
+## HTTP endpoints (Streamable HTTP mode)
+
+| Path | Auth | Answer |
+| --- | --- | --- |
+| `GET /livez` | none | 200 `{"status": "<state>"}` while the process serves requests |
+| `GET /readyz` | none | 200 when `healthy`/`degraded`, else 503 |
+| `GET /metrics` | bearer token (`telemetry.prometheus.require_auth`) | Prometheus text format |
+| `/mcp` | bearer token | MCP |
+
+The probes return the state only, no names or reasons. On a loopback bind the
+`Host` header is checked on all of them (DNS rebinding). Kubernetes:
+
+```yaml
+livenessProbe:  {httpGet: {path: /livez, port: 8080}}
+readinessProbe: {httpGet: {path: /readyz, port: 8080}}
+```
+
+Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: veto-mcp
+    authorization: {credentials_file: /etc/prometheus/veto-token}
+    static_configs: [{targets: ["127.0.0.1:8080"]}]
+```
+
+Metrics (all prefixed `veto_mcp_`): `info{version,run_id}`, `health{state}`,
+`tool_calls_total{server,decision,status}`, `denials_by_rule_total{rule}`,
+`tool_call_duration_seconds` (histogram), `searches_total`,
+`downstream_up{server}`, `downstream_state{server,state}`,
+`downstream_tools{server}`, `downstream_restarts_total{server}`,
+`downstream_failures{server}`, `downstream_retry_in_seconds{server}`,
+`visible_tools`, `blocked_changed_tools`, `pending_approvals`,
+`policy_version{mode}`, `search_semantic`, `audit_writable`. Labels are bounded:
+server names come from gateway.yaml, never from a tool name an agent typed.
+
+## OpenTelemetry (optional)
+
+```bash
+pip install 'veto-mcp[otel]'       # or: uvx --from 'veto-mcp[otel]' veto-mcp
+```
+
+```yaml
+telemetry:
+  otel:
+    enabled: true
+    endpoint: http://localhost:4318     # OTLP/HTTP; default: OTEL_EXPORTER_OTLP_* env
+    service_name: veto-mcp
+    metric_interval_seconds: 30
+  prometheus:
+    enabled: true                       # /metrics in HTTP mode
+    require_auth: true
+```
+
+Enabling it without the extra is a configuration error (`--check` says how to
+install it). Spans: `veto.search_tools`, `veto.call_tool` and children
+`veto.approval`, `veto.downstream.call`, plus the MCP SDK's own spans. W3C trace
+context travels in `_meta`, so an agent's trace continues through the gateway
+to the downstream servers. Metrics: `veto.tool_calls`, `veto.tool_call.duration`,
+`veto.searches`, `veto.search.duration`, `veto.health`, `veto.downstream.up`,
+`veto.downstream.failures`, `veto.downstream.restarts`, `veto.approvals.pending`.
+
+Never exported: arguments, results, approval answers, secrets. A span carries
+`veto.correlation_id`, and each `call` audit entry carries its `trace_id`.
+
+## Logs
+
+stderr only (stdout is the MCP channel). `--log-format json` or
+`MCP_GATEWAY_LOG_FORMAT=json` gives one object per line:
+
+```json
+{"ts": "2026-11-11T10:00:00.123+00:00", "level": "WARNING", "logger": "mcp_gateway.downstream",
+ "message": "sqlite: server closed the connection; restarting in 1.0s (attempt 2/5)",
+ "run_id": "3f2a9c1b7d04", "correlation_id": "9b1e...", "trace_id": "..."}
+```
+
+Configured secrets are masked in every field. `run_id` identifies the process
+and also appears in `gateway.start` / `gateway.stop` audit entries and status.
+
+## Errors
+
+A refused or failed call is an MCP tool error. Its text ends with
+`(mcp-gateway error <code>; correlation id: <id>)` and its `_meta` holds:
+
+```json
+{"mcp-gateway/error": {"code": "unavailable", "retryable": true, "correlation_id": "9b1e..."}}
+```
+
+Codes: `denied`, `not_found`, `invalid_arguments`, `too_large`,
+`blocked_changed_definition`, `approval_rejected`, `approval_timeout`,
+`approval_unavailable`, `approval_stale`, `result_blocked`, `unavailable`,
+`timeout`, `downstream_error`, `audit_unavailable`, `dry_run`, `shutting_down`,
+`internal_error`. Only `unavailable` and `shutting_down` are retryable
+(`timeout` is not: the call may have run). Grep the audit log for the
+correlation id to see the whole call.
+
+Machine-readable command output: `veto-mcp --check --json`,
+`veto-mcp --list-tools --json`, `veto-mcp doctor --json`, `veto-mcp audit verify --json`.
+A failure prints `{"ok": false, "error": {"code": "config_invalid", "message": ...,
+"source": ..., "problems": [...], "run_id": ...}}`. Exit status: 0 ok, 1
+unhealthy / check failed, 2 configuration error, 3 startup failed.
+
+## Shutdown
+
+SIGTERM, SIGINT (Ctrl+C) or SIGBREAK starts a drain: new calls get
+`shutting_down`, `/readyz` turns 503, and running calls get
+`serve.shutdown_grace_seconds` (default 10) to finish. Then the downstream
+servers are stopped, telemetry is flushed and `gateway.stop` is audited with
+the reason (a call cut off by the deadline is audited as `cancelled`). A second
+signal skips the wait. `docker stop` sends SIGTERM, so give it at least the
+grace period: `docker stop --time 20`.

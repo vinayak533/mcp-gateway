@@ -40,6 +40,9 @@ from mcp_gateway.policy.sql import check_sql
 
 # Statuses that say the tool did not exist (or the name was not even a tool).
 _NOT_A_TOOL = frozenset({"not_found"})
+# Statuses of a call that reached the tool. Anything else was refused first
+# (denied, blocked, not approved, invalid, too large) or could not be sent.
+_RAN = frozenset({"ok", "tool_error", "result_blocked", "timeout", "downstream_error", "cancelled"})
 _TRUNCATED = re.compile(r"\.\.\.\[\+\d+ chars, sha256:[0-9a-f]+\]$")
 
 _SHELL_WORDS = frozenset(
@@ -70,7 +73,9 @@ _PATH_ARGS = frozenset(
 )  # fmt: skip
 _PATH_SUFFIXES = ("_path", "_paths", "_file", "_dir", "_directory", "_folder")
 _LOOKS_LIKE_SQL = re.compile(
-    r"^\s*\(?\s*(with|select|insert|update|delete|replace|merge|create|drop|alter|truncate|"
+    # `\s*(?:\(\s*)?`, not `\s*\(?\s*`: the second splits leading spaces two ways
+    # (quadratic on a value of spaces).
+    r"^\s*(?:\(\s*)?(with|select|insert|update|delete|replace|merge|create|drop|alter|truncate|"
     r"pragma|attach|detach|grant|revoke|copy|vacuum|call|exec|execute|begin|set|values)\b",
     re.IGNORECASE,
 )
@@ -109,6 +114,8 @@ def read_entries(files: Iterable[Path]) -> Iterator[dict[str, Any]]:
 class Observation:
     tool: str
     calls: int = 0
+    ran: int = 0
+    """Calls that reached the tool (or, in a dry run, would have)."""
     decisions: Counter[str] = field(default_factory=Counter)
     rules: Counter[str] = field(default_factory=Counter)
     values: dict[str, list[Any]] = field(default_factory=dict)
@@ -158,6 +165,10 @@ def observe(entries: Iterable[dict[str, Any]]) -> dict[str, Observation]:
             continue
         obs = seen.setdefault(tool, Observation(tool))
         obs.calls += 1
+        status = entry.get("status")
+        rehearsed = status == "dry_run" and entry.get("decision") != "deny"
+        if status is None or status in _RAN or rehearsed:
+            obs.ran += 1
         obs.decisions[str(entry.get("decision"))] += 1
         if isinstance(entry.get("rule"), str):
             obs.rules[entry["rule"]] += 1
@@ -293,6 +304,14 @@ def judge(obs: Observation, project: Path) -> Draft:
     destructive = sorted(words & _DESTRUCTIVE_WORDS)
     if destructive:
         draft.risks.append(f"changes things: the name {obs.short_name!r} says {destructive[0]}")
+
+    if obs.calls and not obs.ran:
+        # Refused every time: these are attempts, not behaviour. Drafting `allow`
+        # would turn a blocked (perhaps injected) attempt into a permission.
+        draft.risks.append(
+            f"never ran: the gateway refused all {obs.calls} call(s) to it, so a rule "
+            "would grant access no agent has had"
+        )
 
     if draft.risks:
         draft.decision = "require_approval"

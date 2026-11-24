@@ -154,7 +154,7 @@ def test_the_config_the_clients_use_is_the_one_checked(tmp_path: Path, env: dict
         doctor.run(load_runtime_settings(), env=env, cwd=tmp_path, servers=False, model=False)
     )
     assert f"gateway.yaml: {path}" in checks["config"].details
-    assert "start the gateway with" in checks["config"].details[0]
+    assert "Claude Desktop (user) starts the gateway with" in checks["config"].details[0]
 
 
 def test_a_busy_port_is_reported(tmp_path: Path, env: dict[str, str]) -> None:

@@ -66,3 +66,6 @@ coverage.xml
 *.swp
 .DS_Store
 Thumbs.db
+
+# End-to-end audit environment (E2E_REPORT.md)
+.venv-e2e/

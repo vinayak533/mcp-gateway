@@ -58,7 +58,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Hashable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -119,6 +119,7 @@ SERVER_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,31}$"
 ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HEADER_NAME_PATTERN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+LogFormat = Literal["text", "json"]
 
 
 def model_cache_dir() -> Path:
@@ -496,6 +497,13 @@ class ServeSettings(_Strict):
         None, description="Bearer token the agent must send. Required for streamable_http."
     )
     allow_remote: bool = Field(False, description="Allow binding to a non-loopback address.")
+    shutdown_grace_seconds: Annotated[float, Field(ge=0, le=3600)] = Field(
+        10.0,
+        description=(
+            "On SIGTERM / Ctrl+C: how long calls already running get to finish before "
+            "the gateway stops anyway. New calls are refused meanwhile."
+        ),
+    )
 
     @model_validator(mode="after")
     def _secure_http(self) -> Self:
@@ -507,6 +515,63 @@ class ServeSettings(_Strict):
         if not _is_loopback(self.host) and not self.allow_remote:
             raise ValueError("binding to a non-loopback host needs allow_remote: true")
         return self
+
+
+OTEL_EXTRA_HINT = "pip install 'veto-mcp[otel]'"
+
+
+def otel_installed() -> bool:
+    """Whether the ``otel`` extra (the OpenTelemetry SDK and OTLP exporter) is installed."""
+    import importlib.util  # noqa: PLC0415
+
+    try:
+        return all(
+            importlib.util.find_spec(name) is not None
+            for name in ("opentelemetry.sdk", "opentelemetry.exporter.otlp.proto.http")
+        )
+    except ModuleNotFoundError:  # a parent package is missing
+        return False
+
+
+class OtelSettings(_Strict):
+    """OpenTelemetry export over OTLP/HTTP (needs the ``otel`` extra)."""
+
+    enabled: bool = Field(False, description="Export traces and metrics with OpenTelemetry.")
+    endpoint: AnyHttpUrl | None = Field(
+        None,
+        description=(
+            "OTLP/HTTP collector base URL, like http://localhost:4318. Default: the "
+            "standard OTEL_EXPORTER_OTLP_* environment variables."
+        ),
+    )
+    service_name: Annotated[str, Field(min_length=1, max_length=100)] = "veto-mcp"
+    metric_interval_seconds: Annotated[float, Field(ge=1, le=3600)] = 30.0
+
+    @model_validator(mode="after")
+    def _extra_installed(self) -> Self:
+        if self.enabled and not otel_installed():
+            raise ValueError(
+                f"telemetry.otel.enabled needs the OpenTelemetry extra: {OTEL_EXTRA_HINT}"
+            )
+        return self
+
+
+class PrometheusSettings(_Strict):
+    """``GET /metrics`` in the Prometheus text format (Streamable HTTP mode only)."""
+
+    enabled: bool = True
+    require_auth: bool = Field(
+        True,
+        description=(
+            "Scrapes must send the serve.auth_token as a bearer token. Turn off only "
+            "when the port is reachable by nothing but the scraper."
+        ),
+    )
+
+
+class TelemetrySettings(_Strict):
+    otel: OtelSettings = Field(default_factory=OtelSettings)
+    prometheus: PrometheusSettings = Field(default_factory=PrometheusSettings)
 
 
 class GatewayConfig(_Strict):
@@ -521,6 +586,7 @@ class GatewayConfig(_Strict):
     results: ResultSettings = Field(default_factory=ResultSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     serve: ServeSettings = Field(default_factory=ServeSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
 
     @model_validator(mode="before")
     @classmethod
@@ -582,6 +648,13 @@ class RuntimeSettings(BaseSettings):
     """The policy file, if one was named or found. With the single-file form
     this is gateway.yaml itself."""
     log_level: LogLevel = "INFO"
+    log_format: LogFormat = "text"
+    """``text`` for people, ``json`` (one object per line) for log collectors."""
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _lower(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -616,6 +689,13 @@ def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode) -
     seen: set[Any] = set()
     for key_node, _ in node.value:
         key = loader.construct_object(key_node, deep=True)
+        if not isinstance(key, Hashable):
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "a key must be plain text (is there an unquoted '{' or '['?)",
+                key_node.start_mark,
+            )
         if key in seen:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
@@ -632,7 +712,7 @@ _UniqueKeyLoader.add_constructor(
 )
 
 
-def _read_yaml(path: Path, what: str, env_var: str) -> dict[str, Any]:
+def _read_yaml(path: Path, what: str, env_var: str) -> dict[str, Any]:  # noqa: PLR0912
     if path.is_dir():  # checked first: Windows reports reading a directory as EACCES
         raise ConfigError(path, [f"expected a {what} file but found a directory"])
     try:
@@ -660,6 +740,14 @@ def _read_yaml(path: Path, what: str, env_var: str) -> dict[str, Any]:
         raise ConfigError(path, [f"{where}{problem}"]) from None
     except yaml.YAMLError as exc:
         raise ConfigError(path, [f"invalid YAML: {exc}"]) from None
+    except RecursionError:
+        raise ConfigError(path, ["invalid YAML: nested too deeply"]) from None
+    except Exception as exc:
+        # PyYAML's own constructors raise plain errors for a bad scalar (the date
+        # 2024-99-99, `!!int x`). Their messages quote the value, so only the type is shown.
+        raise ConfigError(
+            path, [f"invalid YAML: a value cannot be read ({type(exc).__name__})"]
+        ) from None
 
     if data is None:
         return {}
@@ -783,6 +871,9 @@ def _known_keys() -> set[str]:
         LimitSettings,
         SecuritySettings,
         ServeSettings,
+        TelemetrySettings,
+        OtelSettings,
+        PrometheusSettings,
         PolicyConfig,
         ToolRule,
         ArgumentConstraint,

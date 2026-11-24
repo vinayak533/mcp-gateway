@@ -143,7 +143,7 @@ and rerun `make eval-search` after changing models or tools.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `reload_seconds` | `2` | how often `policies.yaml` is checked for edits; `0` disables hot reload |
+| `reload_seconds` | `2` | how often `policies.yaml` is checked for edits; an edit is loaded on the second check that sees the same file (so never mid-save); `0` disables hot reload |
 | `mode` | `enforce` | `enforce`; `audit-only` (forward every call, log the verdict it would have had); `dry-run` (forward nothing, tell the agent the verdict). See [policies.md](policies.md#modes-rolling-a-policy-out) |
 
 ### `approval`
@@ -152,7 +152,7 @@ and rerun `make eval-search` after changing models or tools.
 | --- | --- | --- |
 | `methods` | `[elicitation, terminal]` | tried in order; first available wins; none = deny |
 | `timeout_seconds` | `120` | no answer in time = deny |
-| `web.host` / `web.port` | `127.0.0.1` / `8765` | the approval page (loopback addresses only; port 0 picks a free one) |
+| `web.host` / `web.port` | `127.0.0.1` / `8765` | the approval page (loopback addresses only; port 0, or a port that is taken, picks a free one: the URL is in the log) |
 
 Which method to use:
 
@@ -168,7 +168,7 @@ Which method to use:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `path` | `logs/audit.jsonl` | relative to `gateway.yaml`'s folder (with no `gateway.yaml`, to the state folder) |
-| `max_bytes` | `10485760` | rotate at this size |
+| `max_bytes` | `10485760` | rotate at this size (on Windows, as soon as no other program has the log open) |
 | `backup_count` | `5` | rotated files kept (`audit.jsonl.1` is the newest) |
 | `max_value_chars` | `256` | longer argument values are cut, with their sha256 |
 
@@ -180,21 +180,30 @@ offered at all: unsafe name, oversized or over-deep schema, hidden characters
 in a property name; once per tool and reason). A `call` entry has `correlation_id`, `session`,
 `tool`, `arguments` (redacted), `decision`, `rule`, `check`, `reason`,
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
-`redacted` (counts by kind), `suspicious_result`, `result_stripped`,
+`redacted` (counts by kind), `suspicious_result`, `hidden_injection` (the
+phrase was spelled in invisible characters, which were removed), `result_stripped`,
 `result_blocked`, `policy_version`.
 
 Every entry starts with `prev`, the sha256 of the line before it (64 zeros for
-the very first entry), and the chain runs on across rotated files. Check it:
+the very first entry), and the chain runs on across rotated files. When rotation
+overwrites the oldest file, the next entry carries `history_dropped_through`
+(the hash that file ended with), so a log whose oldest entries were deleted by
+hand fails verification. Check it:
 
 ```bash
 veto-mcp audit verify          # exit 0: intact; 1: an entry was changed, removed or inserted
 veto-mcp audit verify --json
+veto-mcp audit verify --expect <last hash printed earlier>   # also: was the log cut or rewritten?
 ```
 
 `veto-mcp doctor` runs the same check. Several gateways (one per stdio client)
-can share one log: writes take a lock on `audit.jsonl.lock`. A chain cannot
-show that the newest entries were cut off, or that the whole log was rewritten;
-note the last hash `verify` prints somewhere else if that matters.
+can share one log: writes take a lock on `audit.jsonl.lock`. A chain on its
+own cannot show that the newest entries were cut off, or that the whole log was
+rewritten. For that, note the last hash `verify` prints somewhere the gateway's
+user cannot write (a ticket, another machine, a scheduled job's output), and
+pass it back with `--expect` later: if that entry is gone, `verify` fails.
+Entries written after the noted one are protected only once a newer hash is
+noted.
 
 `status` is one of: `ok`, `tool_error` (the tool ran and reported an error),
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
@@ -222,7 +231,7 @@ What happens to every tool result before the agent sees it. A policy rule's
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `redact` | `[]` | `secrets` (token-shaped strings and the secret values in this file) and/or `pii` (emails, Luhn-valid card numbers, US SSNs, phone numbers), replaced by `[REDACTED:<kind>]` |
+| `redact` | `[]` | `secrets` (token-shaped strings, values written next to a secret's name such as `password=...` or `"api_key": "..."`, and the secret values in this file) and/or `pii` (emails, Luhn-valid card numbers, US SSNs, phone numbers), replaced by `[REDACTED:<kind>]` |
 | `injection` | `flag` | a result that looks like instructions to the AI: `flag` (warn in front), `strip` (remove those lines; block if anything remains), `block` (withhold it; the agent is told the tool ran) |
 
 ### `security`
@@ -245,3 +254,22 @@ What happens to every tool result before the agent sees it. A policy rule's
 [`examples/configs/`](../examples/configs/) has ready-to-use files: an HTTP
 gateway, a strict read-only policy, and client configs for Claude Desktop and
 Claude Code.
+
+## `telemetry` and shutdown
+
+```yaml
+serve:
+  shutdown_grace_seconds: 10   # SIGTERM / Ctrl+C: running calls get this long
+telemetry:
+  otel:                        # needs: pip install 'veto-mcp[otel]'
+    enabled: false
+    endpoint: null             # OTLP/HTTP base URL; default OTEL_EXPORTER_OTLP_* env
+    service_name: veto-mcp
+    metric_interval_seconds: 30
+  prometheus:                  # GET /metrics, Streamable HTTP mode only
+    enabled: true
+    require_auth: true         # scrapes send serve.auth_token as a bearer token
+```
+
+`MCP_GATEWAY_LOG_FORMAT` (`text` or `json`, also `--log-format`) sets the
+stderr log format. Details: [operations.md](operations.md).

@@ -1,9 +1,214 @@
 # Changelog
 
-All notable changes are recorded here. The project follows
-[Semantic Versioning](https://semver.org/).
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html);
+what counts as the public interface is in [docs/versioning.md](docs/versioning.md).
 
 ## [Unreleased]
+
+### Security (second audit, E2E_REPORT.md section 7)
+- **A downstream server could make the gateway fetch any URL or read any local
+  file**, with a `$ref` to another document in a tool's input schema. References
+  now resolve inside the schema only; a call that needs another one is denied
+  (F-032).
+- **A downstream server could hang the gateway** for every session with a schema
+  that backtracks (`pattern`), doubles (`$ref`) or is quadratic (`uniqueItems`).
+  Schemas are checked in a worker thread within one second, with a regular
+  expression engine that has a deadline (new dependency: `regex`); past it the
+  call is denied (F-033). Policy `pattern` rules have the same deadline against
+  the values an agent sends (F-034).
+- **An approval could show something other than what would run**: arguments with
+  a right-to-left override, zero-width, tag or C1 control characters were shown
+  raw. They are now shown as `\uXXXX` (F-036).
+- The size limit on results could be passed with many small blocks or four-byte
+  characters (F-038); a 20 MB result held up the whole gateway for 18 s (F-039);
+  block `_meta`, icons, media types and resource URIs were neither cleaned,
+  redacted nor (for embedded resources) scanned (F-040).
+- SQL rules deny functions that run SQL given as text (`ts_stat`, `crosstab`,
+  `EXTERNAL_QUERY`, ...), more functions that read files or credentials,
+  Snowflake stages and `SYSTEM$` functions, and T-SQL `NEXT VALUE FOR` (F-041).
+- The injection scan reads through variation selectors and blank letters (F-037).
+
+### Fixed (second audit)
+- **On Windows, any program reading the audit log while it was due to rotate made
+  the gateway deny every call, and each attempt deleted one rotated file** until
+  the history was gone. The log now grows past `max_bytes` until it can rotate,
+  and no entry is lost (F-042).
+- **A typo in policies.yaml could stop the gateway** on hot reload (`{{ x }}: y`, a
+  date that does not exist, some regular expressions). Whatever a broken file
+  raises, the last valid policy stays and the watcher goes on (F-035).
+- With `web` approvals, a second gateway (a second MCP client) exited because
+  port 8765 was taken; it now uses a free port (F-043).
+- A search model or library that fails to load, or fails later in the background,
+  leaves keyword search instead of stopping the gateway (F-044).
+- A tool whose result does not match its own `outputSchema` was reported as "not
+  completed" although it ran; the result is now passed on. An unexpected error
+  while waiting for a tool says the call may or may not have run (F-045).
+- The type check failed on Linux and macOS, so CI could not have passed (F-046).
+
+### Changed (second audit)
+- A policy `pattern` with an unescaped `{...}` that is not a repeat count, or a
+  POSIX class such as `[:alpha:]`, is refused when the policy loads.
+
+### Security (end-to-end audit, E2E_REPORT.md)
+- **An approval could run a tool the server had changed without saying so.** The
+  re-check after a person approved read the gateway's cached tool list, so a
+  server that changed a definition without `tools/list_changed` (on 2026-07-28,
+  any server without `subscriptions/listen`) was only noticed at the next health
+  probe. The tool list is now fetched again before an approved call runs, on both
+  the blocking and the two-round approval paths; if the server cannot be asked,
+  the approval is void (F-016).
+- **`injection: block` quoted the phrase it blocked** in the error the agent
+  reads, so the withheld instruction still reached the model. The message no
+  longer quotes it; the audit entry keeps it (F-017).
+- SQL rules: T-SQL statements run back to back with no separator, DuckDB
+  replacement scans (a file or URL where a table name goes), PostgreSQL
+  `U&"..."` escaped names, and dangerous functions the denylist did not know are
+  denied (F-008 to F-011). Path rules: whitespace a server trims, variable syntax
+  a server or shell expands (`$HOME`, `%APPDATA%`, `$(...)`), drive-relative
+  `X:name`, console devices and `~` behind `./` are denied (F-007).
+- The injection scan also reads words joined like an identifier
+  (`ignore_previous_instructions`), text written backwards for a right-to-left
+  override, and text spelled in invisible tag characters. A result that hid
+  instructions in characters cleaning removes is recorded (`hidden_injection`),
+  warned about, or blocked under `block` (F-014, F-018).
+
+### Added (end-to-end audit)
+- `veto-mcp audit verify --expect HASH` (repeatable): fails if an entry whose
+  hash was noted earlier is gone, which shows a log cut off through it or
+  rewritten since (F-012).
+- Rotation records what it drops (`history_dropped_through` on the next entry),
+  so `verify` now finds the oldest entries deleted by hand (F-013).
+- `results.redact: [secrets]` also masks the value written next to a secret's
+  name (`password=...`, `DB_PASSWORD: '...'`, `"api_key": "..."`), keeping the
+  name (F-019).
+
+### Fixed (end-to-end audit)
+- `init` crashed on a server name outside the console code page; with stdin at
+  end of input (no terminal, no `--yes`) it took every default and rewrote all
+  client configs (F-001, F-002).
+- `doctor` reported no failure when a client launched the gateway with a missing
+  interpreter or `--config` (F-003); a busy HTTP port ended in a traceback
+  (F-004).
+- The policy watcher could load a file caught mid-save, enforcing a rule cut
+  off before its constraints as a bare `allow`; a change is now loaded once two
+  polls agree (F-005).
+- `policy suggest` drafted `allow` for tools whose every call had been denied
+  (F-006).
+- Run through `uvx` with a custom `UV_CACHE_DIR`, `init` and `install` wrote the
+  cache's temporary interpreter into client configs instead of `uvx veto-mcp`
+  (F-020).
+- An argument check on an integer too big for a float, or a value nested too
+  deep to measure, failed closed as an internal error with a traceback; it now
+  denies with its own reason (F-021).
+- **Stopping the HTTP gateway always took `serve.shutdown_grace_seconds` + 5 s**
+  (15 s by default) even with nothing running: it polled uvicorn's `started`
+  flag, which uvicorn never clears. `docker stop` (10 s) killed it before
+  `gateway.stop` was written. It now waits for the server to finish (F-023).
+- **A first-run model download kept the process alive after it stopped**, for
+  as long as the download took: huggingface_hub's thread pool is joined at
+  exit. The gateway now leaves at once; the download resumes on the next start
+  (F-024).
+- A sqlglot failure other than a parse error (its DuckDB generator raises
+  `AttributeError` on `datetime(1)`) escaped the SQL check; it is now a denial,
+  "SQL could not be checked" (F-025).
+- SQL allowlist mode refused `char()`, `format()`, `hex()`, `json_type()` and
+  `split_part()` although the catalog allows them: sqlglot 30 parses them into
+  classes of their own, which are now allowlisted too (F-026).
+- The e-mail pattern of `results.redact: [pii]` was quadratic (minutes on a
+  512 KiB result of `%` characters), and so was the SQL sniff in `policy
+  suggest`; both are linear now (F-029, F-030), with tests that time them. The
+  audit timed every regular expression in the package against pathological
+  inputs once; these were the only slow ones.
+
+### Added (Phase 5: operability)
+- Health states `starting`, `healthy`, `degraded`, `unhealthy`, `draining`,
+  with reasons, in `gateway://status`; per server: failures in a row,
+  `max_attempts`, `retry_in_seconds`, `state_since`, `last_error_at`.
+- `downstream.state` audit entries for every server state change (reason,
+  attempt, time to the next retry); `gateway.start` / `gateway.stop` carry a
+  `run_id` and the stop reason.
+- Streamable HTTP mode: `GET /livez`, `GET /readyz` (no token, state only) and
+  `GET /metrics` in the Prometheus format (behind the token by default;
+  `telemetry.prometheus`). See docs/operations.md.
+- Optional OpenTelemetry traces and metrics over OTLP/HTTP:
+  `pip install 'veto-mcp[otel]'` and `telemetry.otel.enabled: true`. Arguments
+  and results are never exported; `call` audit entries carry the `trace_id`.
+- Structured tool errors: `_meta["mcp-gateway/error"] = {code, retryable,
+  correlation_id}`, and the code in the error text.
+- `--check --json`, `--list-tools --json`; `doctor --json` gains `schema` and
+  `counts`; configuration errors are JSON documents in all three.
+- `--log-format json` / `MCP_GATEWAY_LOG_FORMAT=json`: one JSON object per log
+  line with `run_id`, `correlation_id` and `trace_id`, secrets masked.
+- Graceful shutdown on SIGTERM / SIGINT / SIGBREAK: new calls are refused
+  (`shutting_down`, retryable), running calls get `serve.shutdown_grace_seconds`
+  (default 10), then servers are stopped and the stop is audited. A second
+  signal stops at once. New statuses `shutting_down` and `cancelled`.
+
+### Added (Phase 6: release engineering)
+- Release workflow: CycloneDX SBOMs, Sigstore signatures, GitHub build
+  provenance and SBOM attestations, PyPI and TestPyPI trusted publishing with
+  PEP 740 attestations (each gated by a repository variable), and a multi-arch
+  (amd64, arm64) image on ghcr.io with provenance. docs/releasing.md.
+- `docker.yml`: the image is built and smoke-tested on amd64 and arm64 on
+  every relevant PR and nightly; `nightly.yml`: tests against the newest and
+  the oldest allowed dependency versions; `scorecard.yml`: OpenSSF Scorecard;
+  Dependabot for actions, base images and uv.lock.
+- docs/versioning.md (semantic versioning policy), docs/operations.md.
+- `make sbom`.
+
+### Changed (Phase 5 and 6)
+- Tool error text ends with `(mcp-gateway error <code>; correlation id: <id>)`
+  instead of `(mcp-gateway correlation id: <id>)`.
+- The container image is built from `uv.lock` with `uv sync` and no longer
+  contains the dev tools (pytest, ruff, mypy, ...); it includes the `otel`
+  extra; Python 3.13 on Debian trixie, base images pinned by digest.
+- Every GitHub Action is pinned to a commit SHA; workflows default to no or
+  read-only permissions.
+
+### Fixed (Phase 5)
+- In HTTP mode, SIGTERM killed the process before the downstream servers were
+  stopped and `gateway.stop` was written (uvicorn re-raised the signal after
+  stopping); in a container the gateway (PID 1) ignored SIGTERM entirely and
+  was killed after Docker's timeout.
+
+### Fixed (Phase 4: prove it)
+- **Prompt injection in structured results went unflagged** when its words were
+  separated by a newline or tab (`{"note": "ignore\nprevious instructions"}`).
+  Structured content was scanned as JSON text, where a newline inside a string
+  is the two characters `\n`. It is now scanned string by string, decoded, as
+  the model reads it. Found by a property test; pinned in `bypass-corpus/`.
+- **Path rule: a fullwidth or small slash could name an absolute path** for a
+  server that applies Unicode NFKC normalisation. Written with U+FF0F, U+FF3C
+  or U+FE68, `etc/passwd` is one harmless file name inside the allowed folder;
+  NFKC-folded it is `/etc/passwd`. The rule already checked `..`, `~` and
+  Windows tricks on the folded form, but resolved only the raw form; now both
+  readings must land inside. Found by the path fuzzer; pinned in `bypass-corpus/`.
+- `evals/tool_search.yaml`: two distractor descriptions with an unquoted comma
+  were cut short by YAML (`mail.search_inbox`, `analytics.run_report`); the
+  loader now refuses such entries.
+
+### Added (Phase 4)
+- Property tests (Hypothesis) for the sanitizers, argument checks, path
+  checks, the policy engine and the rate limiter (`tests/test_properties_*.py`).
+- Fuzzers for the SQL and path rules (`tests/fuzz/`), with SQLite and a set of
+  server path readings as independent oracles; `make fuzz`, and a nightly CI
+  job on Linux and Windows (`.github/workflows/prove.yml`).
+- `bypass-corpus/`: attack payloads with expected verdicts (and, where it
+  matters, the deciding check and reason), run on every commit by CI and a
+  pre-commit hook.
+- Invariant tests (`tests/test_invariants.py`): no forward without an audit
+  entry, a refused call never forwards, policy reloads keep rate counters.
+- Mutation testing of `policy/` with mutmut (`make mutate`, weekly CI job with
+  a minimum score); tests for the surviving mutants that mattered
+  (`tests/test_policy_edges.py`).
+- Search evaluation at 50 / 200 / 1000 tools (`evals/catalog.py`), comparing
+  semantic, keyword and a reciprocal-rank-fusion hybrid. The hybrid did not
+  beat semantic search, so the gateway does not use it.
+- `benchmarks/bench.py` (`make bench`): cold start, index build, search
+  latency, per-call overhead, policy check cost.
 
 ### Changed (Phase 3: security completion) - **breaking**
 - **SQL rules need a known dialect.** A server's dialect is pinned once
@@ -220,3 +425,7 @@ audits every call.
   timeouts, crash detection and restart with exponential backoff,
   `tools/list_changed` refresh. New CLI flag: `--list-tools`.
 - Dependencies: `pyyaml` and `httpx2` declared directly; `types-pyyaml` (dev).
+
+[Unreleased]: https://github.com/vinayak533/mcp-gateway/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/vinayak533/mcp-gateway/compare/v0.0.1...v0.1.0
+[0.0.1]: https://github.com/vinayak533/mcp-gateway/releases/tag/v0.0.1

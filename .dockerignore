@@ -19,3 +19,6 @@ media
 STUDY_NOTES.md
 .coverage
 htmlcov
+.venv-*
+.hypothesis
+mutants

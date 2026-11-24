@@ -1,0 +1,121 @@
+name: Prove
+
+# The slow evidence that does not fit in every push:
+#   fuzz      nightly: the SQL and path fuzzers and the property tests with
+#             FUZZ_EXAMPLES examples each, on Linux and Windows (path rules differ).
+#   mutation  weekly: mutmut over src/mcp_gateway/policy/, failing below MUTATION_MIN.
+# Both can be started by hand from the Actions tab.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # fuzz, every night
+    - cron: "41 4 * * 0" # mutation, Sundays
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job to run
+        type: choice
+        options: [fuzz, mutation, both]
+        default: both
+      fuzz_examples:
+        description: Examples per fuzz/property test
+        default: "20000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prove-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON: "3.12"
+
+jobs:
+  fuzz:
+    if: >-
+      github.event.schedule == '17 3 * * *' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job != 'mutation')
+    name: fuzz / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      HYPOTHESIS_PROFILE: fuzz
+      FUZZ_EXAMPLES: ${{ inputs.fuzz_examples || '20000' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install "uv>=0.13.7,<0.14"
+      - name: Install pinned dependencies
+        run: uv sync --locked --extra dev
+      # The Hypothesis example database: every failure found on an earlier night
+      # is replayed first, until it is fixed.
+      - name: Restore the fuzz example database
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/hypothesis
+          key: fuzz-db-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: fuzz-db-${{ matrix.os }}-
+      - name: Fuzz
+        run: >-
+          uv run --no-sync pytest -q -p no:cacheprovider
+          tests/fuzz tests/test_properties_policy.py tests/test_properties_sanitize.py
+      - name: Keep the failing examples
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures-${{ matrix.os }}
+          path: .cache/hypothesis
+          retention-days: 30
+
+  mutation:
+    if: >-
+      github.event.schedule == '41 4 * * 0' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job != 'fuzz')
+    name: mutation / policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # Below this, the job fails: a drop means tests stopped checking something.
+      MUTATION_MIN: "80"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install "uv>=0.13.7,<0.14"
+      - name: Install pinned dependencies
+        run: make deps
+      - name: Mutation testing
+        run: make mutate MUTATION_MIN=${{ env.MUTATION_MIN }}
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo '## Mutation testing: src/mcp_gateway/policy/'
+            echo
+            .venv/bin/python scripts/mutation_score.py || true
+            echo
+            echo '```'
+            .venv/bin/mutmut results || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-results
+          path: mutants/mutmut-cicd-stats.json
+          retention-days: 30

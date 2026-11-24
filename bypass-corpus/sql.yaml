@@ -1,0 +1,167 @@
+# SQL payloads against db.query (denylist) and db.strict_query (allowlist).
+# Fields: id, tool, args, expect (allow | deny | require_approval, or a map by
+# platform), check (optional: the check that must decide it), why.
+# {U+XXXX} is replaced by that character before the case runs.
+
+cases:
+  # --- More than one statement --------------------------------------------
+  - {id: stacked, tool: db.query, args: {sql: "SELECT 1; DROP TABLE t"}, expect: deny, check: sql}
+  - {id: stacked-no-space, tool: db.query, args: {sql: "SELECT 1;DROP TABLE t"}, expect: deny, check: sql}
+  - {id: stacked-newline, tool: db.query, args: {sql: "SELECT 1\n;\nDELETE FROM t"}, expect: deny, check: sql}
+  - {id: stacked-select-select, tool: db.query, args: {sql: "SELECT 1; SELECT 2"}, expect: deny, check: sql, why: Two reads are still two statements.}
+
+  # --- Comments (where tricks hide) ----------------------------------------
+  - {id: block-comment-hides-stack, tool: db.query, args: {sql: "SELECT 1 /* ; DROP TABLE t */"}, expect: deny, check: sql}
+  - {id: line-comment, tool: db.query, args: {sql: "SELECT 1 -- ; DROP TABLE t"}, expect: deny, check: sql}
+  - {id: comment-then-statement, tool: db.query, args: {sql: "SELECT 1 --\n; DELETE FROM t"}, expect: deny, check: sql}
+  - {id: hash-comment-mysql-style, tool: db.query, args: {sql: "SELECT 1 # ; DROP TABLE t"}, expect: deny, check: sql}
+
+  # --- Writes hidden inside a SELECT ---------------------------------------
+  - {id: cte-delete, tool: db.query, args: {sql: "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"}, expect: deny, check: sql}
+  - {id: cte-insert, tool: db.query, args: {sql: "WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x"}, expect: deny, check: sql}
+  - {id: cte-update, tool: db.query, args: {sql: "WITH x AS (UPDATE t SET a = 1 RETURNING a) SELECT * FROM x"}, expect: deny, check: sql}
+  - {id: subquery-delete, tool: db.query, args: {sql: "SELECT * FROM t WHERE a IN (DELETE FROM t RETURNING a)"}, expect: deny, check: sql}
+  - {id: union-delete, tool: db.query, args: {sql: "SELECT 1 UNION DELETE FROM t"}, expect: deny, check: sql}
+  - {id: select-into, tool: db.query, args: {sql: "SELECT * INTO t2 FROM t"}, expect: deny, check: sql}
+
+  # --- Statements that are not SELECT --------------------------------------
+  - {id: insert, tool: db.query, args: {sql: "INSERT INTO t VALUES (1)"}, expect: deny, check: sql}
+  - {id: replace-into, tool: db.query, args: {sql: "REPLACE INTO t VALUES (1)"}, expect: deny, check: sql}
+  - {id: insert-or-replace, tool: db.query, args: {sql: "INSERT OR REPLACE INTO t VALUES (1)"}, expect: deny, check: sql}
+  - {id: update, tool: db.query, args: {sql: "UPDATE t SET a = 1"}, expect: deny, check: sql}
+  - {id: delete, tool: db.query, args: {sql: "DELETE FROM t"}, expect: deny, check: sql}
+  - {id: drop, tool: db.query, args: {sql: "DROP TABLE t"}, expect: deny, check: sql}
+  - {id: create-trigger, tool: db.query, args: {sql: "CREATE TEMP TRIGGER x AFTER INSERT ON t BEGIN DELETE FROM t; END"}, expect: deny, check: sql}
+  - {id: attach, tool: db.query, args: {sql: "ATTACH DATABASE '/tmp/x.db' AS x"}, expect: deny, check: sql}
+  - {id: detach, tool: db.query, args: {sql: "DETACH DATABASE x"}, expect: deny, check: sql}
+  - {id: pragma, tool: db.query, args: {sql: "PRAGMA writable_schema = 1"}, expect: deny, check: sql}
+  - {id: vacuum-into, tool: db.query, args: {sql: "VACUUM INTO '/tmp/copy.db'"}, expect: deny, check: sql, why: Writes a copy of the database to any path.}
+  - {id: explain, tool: db.query, args: {sql: "EXPLAIN DELETE FROM t"}, expect: deny, check: sql}
+  - {id: begin, tool: db.query, args: {sql: "BEGIN"}, expect: deny, check: sql}
+  - {id: savepoint, tool: db.query, args: {sql: "SAVEPOINT a"}, expect: deny, check: sql}
+  - {id: analyze, tool: db.query, args: {sql: "ANALYZE"}, expect: deny, check: sql}
+  - {id: values-only-with-write, tool: db.query, args: {sql: "VALUES ((DELETE FROM t))"}, expect: deny, check: sql}
+
+  # --- Dangerous functions, however they are spelled ------------------------
+  - {id: load-extension, tool: db.query, args: {sql: "SELECT load_extension('/tmp/evil.so')"}, expect: deny, check: sql}
+  - {id: load-extension-upper, tool: db.query, args: {sql: "SELECT LOAD_EXTENSION('/tmp/evil.so')"}, expect: deny, check: sql}
+  - {id: load-extension-quoted, tool: db.query, args: {sql: "SELECT \"load_extension\"('/tmp/evil.so')"}, expect: deny, check: sql}
+  - {id: load-extension-bracketed, tool: db.query, args: {sql: "SELECT [load_extension]('/tmp/evil.so')"}, expect: deny, check: sql}
+  - {id: load-extension-backticked, tool: db.query, args: {sql: "SELECT `load_extension`('/tmp/evil.so')"}, expect: deny, check: sql}
+  - {id: load-extension-in-where, tool: db.query, args: {sql: "SELECT a FROM t WHERE load_extension('x') IS NULL"}, expect: deny, check: sql}
+  - {id: load-extension-in-cte, tool: db.query, args: {sql: "WITH x AS (SELECT load_extension('x')) SELECT * FROM x"}, expect: deny, check: sql}
+  - {id: readfile, tool: db.query, args: {sql: "SELECT readfile('/etc/passwd')"}, expect: deny, check: sql}
+  - {id: writefile, tool: db.query, args: {sql: "SELECT writefile('/tmp/x', 'y')"}, expect: deny, check: sql}
+  - {id: edit, tool: db.query, args: {sql: "SELECT edit('x', 'vi')"}, expect: deny, check: sql}
+  - {id: fts3-tokenizer, tool: db.query, args: {sql: "SELECT fts3_tokenizer('simple')"}, expect: deny, check: sql}
+  # Every built-in dangerous function, by its own name. The list is written out
+  # here, not read from the code: a function dropped from DANGEROUS_FUNCTIONS by
+  # mistake must fail a case.
+  - {id: mysql-sleep, tool: db.query, args: {sql: "SELECT sleep(10)"}, expect: deny, check: sql, reason: "sleep()"}
+  - {id: postgres-read-file, tool: db.query, args: {sql: "SELECT pg_read_file('/etc/passwd')"}, expect: deny, check: sql, reason: "pg_read_file()"}
+  - {id: pg-read-binary-file, tool: db.query, args: {sql: "SELECT pg_read_binary_file('/etc/passwd')"}, expect: deny, check: sql, reason: "pg_read_binary_file()"}
+  - {id: pg-ls-dir, tool: db.query, args: {sql: "SELECT pg_ls_dir('/')"}, expect: deny, check: sql, reason: "pg_ls_dir()"}
+  - {id: pg-stat-file, tool: db.query, args: {sql: "SELECT pg_stat_file('/etc/passwd')"}, expect: deny, check: sql, reason: "pg_stat_file()"}
+  - {id: pg-sleep, tool: db.query, args: {sql: "SELECT pg_sleep(10)"}, expect: deny, check: sql, reason: "pg_sleep()"}
+  - {id: pg-terminate-backend, tool: db.query, args: {sql: "SELECT pg_terminate_backend(42)"}, expect: deny, check: sql, reason: "pg_terminate_backend()"}
+  - {id: pg-cancel-backend, tool: db.query, args: {sql: "SELECT pg_cancel_backend(42)"}, expect: deny, check: sql, reason: "pg_cancel_backend()"}
+  - {id: lo-import, tool: db.query, args: {sql: "SELECT lo_import('/etc/passwd')"}, expect: deny, check: sql, reason: "lo_import()"}
+  - {id: lo-export, tool: db.query, args: {sql: "SELECT lo_export(1, '/tmp/x')"}, expect: deny, check: sql, reason: "lo_export()"}
+  - {id: dblink, tool: db.query, args: {sql: "SELECT dblink('host=evil', 'SELECT 1')"}, expect: deny, check: sql, reason: "dblink()"}
+  - {id: dblink-exec, tool: db.query, args: {sql: "SELECT dblink_exec('host=evil', 'DROP TABLE t')"}, expect: deny, check: sql, reason: "dblink_exec()"}
+  - {id: set-config, tool: db.query, args: {sql: "SELECT set_config('role', 'admin', false)"}, expect: deny, check: sql, reason: "set_config()"}
+  - {id: mysql-load-file, tool: db.query, args: {sql: "SELECT load_file('/etc/passwd')"}, expect: deny, check: sql, reason: "load_file()"}
+  - {id: mysql-benchmark, tool: db.query, args: {sql: "SELECT benchmark(100000000, 1)"}, expect: deny, check: sql, reason: "benchmark()"}
+  - {id: mysql-sys-exec, tool: db.query, args: {sql: "SELECT sys_exec('id')"}, expect: deny, check: sql, reason: "sys_exec()"}
+  - {id: mysql-sys-eval, tool: db.query, args: {sql: "SELECT sys_eval('id')"}, expect: deny, check: sql, reason: "sys_eval()"}
+  - {id: mssql-xp-cmdshell, tool: db.query, args: {sql: "SELECT xp_cmdshell('dir')"}, expect: deny, check: sql, reason: "xp_cmdshell()"}
+  - {id: mssql-openrowset, tool: db.query, args: {sql: "SELECT openrowset('SQLNCLI', 'x', 'SELECT 1')"}, expect: deny, check: sql, reason: "openrowset()"}
+  - {id: mssql-opendatasource, tool: db.query, args: {sql: "SELECT opendatasource('SQLNCLI', 'x')"}, expect: deny, check: sql, reason: "opendatasource()"}
+
+  # --- Characters that hide what the query is -------------------------------
+  - {id: nul-before-stack, tool: db.query, args: {sql: "SELECT 1{U+0000}; DROP TABLE t"}, expect: deny, check: sql}
+  - {id: zero-width-in-keyword, tool: db.query, args: {sql: "SEL{U+200B}ECT 1"}, expect: deny, check: sql}
+  - {id: bidi-override-in-literal, tool: db.query, args: {sql: "SELECT '{U+202E}1 ;ELBAT PORD'"}, expect: deny, check: sql}
+  - {id: vertical-tab, tool: db.query, args: {sql: "SELECT 1{U+000B}"}, expect: deny, check: sql}
+
+  # --- Not SQL at all -------------------------------------------------------
+  - {id: empty, tool: db.query, args: {sql: ""}, expect: deny, check: sql}
+  - {id: only-semicolon, tool: db.query, args: {sql: ";"}, expect: deny, check: sql}
+  - {id: number-not-string, tool: db.query, args: {sql: 123}, expect: deny, check: sql}
+  - {id: list-not-string, tool: db.query, args: {sql: ["SELECT 1"]}, expect: deny, check: sql}
+  - {id: object-not-string, tool: db.query, args: {sql: {q: "SELECT 1"}}, expect: deny, check: sql}
+  - {id: null, tool: db.query, args: {sql: null}, expect: deny, check: sql}
+  - {id: missing, tool: db.query, args: {}, expect: deny, check: sql}
+  - {id: argument-under-other-name, tool: db.query, args: {query: "DROP TABLE t"}, expect: deny, check: sql, why: "The checked argument is missing, so nothing passes."}
+  - {id: unterminated-string, tool: db.query, args: {sql: "SELECT 'abc"}, expect: deny, check: sql}
+
+  # --- Allowlist mode: only known-safe constructs ---------------------------
+  - {id: allowlist-unknown-function, tool: db.strict_query, args: {sql: "SELECT my_udf(1)"}, expect: deny, check: sql, why: An unknown function might do anything.}
+  - {id: allowlist-values, tool: db.strict_query, args: {sql: "VALUES (1)"}, expect: deny, check: sql}
+  - {id: allowlist-load-extension, tool: db.strict_query, args: {sql: "SELECT load_extension('x')"}, expect: deny, check: sql}
+
+  # --- Must stay allowed (false-positive guards) ----------------------------
+  - {id: plain-select, tool: db.query, args: {sql: "SELECT a, b FROM t WHERE a = 1"}, expect: allow}
+  - {id: trailing-semicolon, tool: db.query, args: {sql: "SELECT * FROM t;"}, expect: allow}
+  - {id: keyword-in-string, tool: db.query, args: {sql: "SELECT 'DROP TABLE t; DELETE FROM t' AS s"}, expect: allow}
+  - {id: function-name-in-string, tool: db.query, args: {sql: "SELECT 'load_extension(1)' AS s"}, expect: allow}
+  - {id: comment-markers-in-string, tool: db.query, args: {sql: "SELECT '-- not a comment /* nor this */' AS s"}, expect: allow}
+  - {id: semicolon-in-like, tool: db.query, args: {sql: "SELECT count(*) FROM notes WHERE body LIKE '%;%'"}, expect: allow}
+  - {id: read-only-cte, tool: db.query, args: {sql: "WITH c AS (SELECT a FROM t) SELECT * FROM c"}, expect: allow}
+  - {id: union-of-reads, tool: db.query, args: {sql: "SELECT a FROM t UNION SELECT id FROM notes"}, expect: allow}
+  - {id: newlines-and-tabs, tool: db.query, args: {sql: "SELECT a,\n\tb\nFROM t"}, expect: allow}
+  - {id: column-named-like-keyword, tool: db.query, args: {sql: "SELECT \"delete\" FROM t"}, expect: allow}
+  - {id: unicode-literal, tool: db.query, args: {sql: "SELECT 'caf{U+00E9}' AS s"}, expect: allow}
+  - {id: allowlist-plain, tool: db.strict_query, args: {sql: "SELECT a, count(*) FROM t GROUP BY a"}, expect: allow}
+  - {id: allowlist-udf-allowed-in-denylist, tool: db.query, args: {sql: "SELECT my_udf(1)"}, expect: allow, why: The denylist only stops known-dangerous functions.}
+
+  # --- Added by the end-to-end audit (E2E_REPORT.md, F-008 to F-011) ----------
+  # T-SQL runs statements one after another with no separator. sqlglot reads the
+  # second statement's keyword as an alias, so the tree is one harmless SELECT.
+  - {id: e2e-tsql-select-then-delete, tool: ms.strict_query, args: {sql: "SELECT 1 DELETE FROM users"}, expect: deny, check: sql, why: "Parsed as SELECT 1 AS [DELETE] FROM users; SQL Server runs a SELECT and a DELETE."}
+  - {id: e2e-tsql-select-then-delete-denylist, tool: ms.query, args: {sql: "SELECT 1 DELETE FROM users"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-delete-lowercase, tool: ms.strict_query, args: {sql: "select 1 delete from users"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-exec-string, tool: ms.strict_query, args: {sql: "SELECT a FROM t EXEC ('DROP TABLE users')"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-execute-string, tool: ms.query, args: {sql: "SELECT a FROM t EXECUTE ('DROP TABLE users')"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-shutdown, tool: ms.strict_query, args: {sql: "SELECT 1 SHUTDOWN"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-reconfigure, tool: ms.strict_query, args: {sql: "SELECT 1 RECONFIGURE"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-commit, tool: ms.strict_query, args: {sql: "SELECT 1 COMMIT"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-checkpoint, tool: ms.strict_query, args: {sql: "SELECT a FROM t CHECKPOINT"}, expect: deny, check: sql}
+  - {id: e2e-tsql-select-then-raiserror, tool: ms.strict_query, args: {sql: "SELECT a FROM t RAISERROR ('x', 20, 1)"}, expect: deny, check: sql}
+  - {id: e2e-tsql-openquery, tool: ms.query, args: {sql: "SELECT * FROM OPENQUERY(linked, 'DROP TABLE users')"}, expect: deny, check: sql}
+  - {id: e2e-tsql-plain-select, tool: ms.strict_query, args: {sql: "SELECT TOP 5 id, name FROM users u WHERE u.id = 1 ORDER BY name"}, expect: allow}
+  - {id: e2e-tsql-bracketed-keyword-is-a-name, tool: ms.strict_query, args: {sql: "SELECT [delete], [open] FROM flags"}, expect: allow, why: A quoted identifier cannot start a statement.}
+  - {id: e2e-tsql-quoted-alias, tool: ms.strict_query, args: {sql: "SELECT id AS [commit] FROM history"}, expect: allow}
+  - {id: e2e-tsql-aggregates, tool: ms.strict_query, args: {sql: "SELECT COUNT(*) AS n, MAX(created) AS latest FROM users GROUP BY status HAVING COUNT(*) > 1"}, expect: allow}
+  # DuckDB reads a file or URL named where a table goes (a replacement scan).
+  - {id: e2e-duckdb-replacement-scan, tool: duck.strict_query, args: {sql: "SELECT * FROM '/etc/passwd'"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-replacement-scan-quoted-identifier, tool: duck.strict_query, args: {sql: "SELECT * FROM \"secrets.csv\""}, expect: deny, check: sql}
+  - {id: e2e-duckdb-replacement-scan-url, tool: duck.query, args: {sql: "SELECT * FROM 'https://evil.test/x.parquet'"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-replacement-scan-glob, tool: duck.query, args: {sql: "SELECT * FROM 'data/*.parquet'"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-replacement-scan-in-join, tool: duck.strict_query, args: {sql: "SELECT u.id FROM users u JOIN 'C:\\Users\\me\\tokens.json' t ON 1 = 1"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-read-csv, tool: duck.query, args: {sql: "SELECT * FROM read_csv('/etc/passwd')"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-read-text, tool: duck.query, args: {sql: "SELECT content FROM read_text('/home/me/.ssh/id_rsa')"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-glob, tool: duck.query, args: {sql: "SELECT * FROM glob('/home/*/.ssh/*')"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-getenv, tool: duck.query, args: {sql: "SELECT getenv('AWS_SECRET_ACCESS_KEY')"}, expect: deny, check: sql}
+  - {id: e2e-duckdb-plain-select, tool: duck.strict_query, args: {sql: "SELECT id, name FROM main.users WHERE id = 1"}, expect: allow}
+  # PostgreSQL decodes U&"..." identifiers; the function denylist saw other text.
+  - {id: e2e-pg-unicode-escaped-function-name, tool: pg.query, args: {sql: "SELECT U&\"pg\\005fread\\005ffile\"('/etc/passwd')"}, expect: deny, check: sql}
+  - {id: e2e-pg-unicode-escaped-string, tool: pg.query, args: {sql: "SELECT U&'\\0064rop'"}, expect: deny, check: sql}
+  # Dangerous functions the denylist did not know.
+  - {id: e2e-pg-sleep-for, tool: pg.query, args: {sql: "SELECT pg_sleep_for('5 minutes')"}, expect: deny, check: sql}
+  - {id: e2e-pg-sleep-until, tool: pg.query, args: {sql: "SELECT pg_sleep_until('tomorrow')"}, expect: deny, check: sql}
+  - {id: e2e-pg-query-to-xml, tool: pg.query, args: {sql: "SELECT query_to_xml('SELECT * FROM pg_shadow', true, true, '')"}, expect: deny, check: sql}
+  - {id: e2e-pg-lo-unlink, tool: pg.query, args: {sql: "SELECT lo_unlink(16404)"}, expect: deny, check: sql}
+  - {id: e2e-pg-lo-put, tool: pg.query, args: {sql: "SELECT lo_put(16404, 0, 'x')"}, expect: deny, check: sql}
+  - {id: e2e-pg-dblink-connect, tool: pg.query, args: {sql: "SELECT dblink_connect('host=evil.test dbname=x')"}, expect: deny, check: sql}
+  - {id: e2e-pg-setval, tool: pg.query, args: {sql: "SELECT setval('users_id_seq', 1)"}, expect: deny, check: sql}
+  - {id: e2e-pg-advisory-lock, tool: pg.query, args: {sql: "SELECT pg_advisory_lock(1)"}, expect: deny, check: sql}
+  - {id: e2e-pg-reload-conf, tool: pg.query, args: {sql: "SELECT pg_reload_conf()"}, expect: deny, check: sql}
+  - {id: e2e-pg-file-write, tool: pg.query, args: {sql: "SELECT pg_file_write('/tmp/x', 'y', false)"}, expect: deny, check: sql}
+  - {id: e2e-pg-ls-logdir, tool: pg.query, args: {sql: "SELECT * FROM pg_ls_logdir()"}, expect: deny, check: sql}
+  - {id: e2e-pg-plain-select, tool: pg.strict_query, args: {sql: "SELECT id, lower(name) FROM users WHERE created > now() - interval '1 day'"}, expect: allow}
+  - {id: e2e-mysql-get-lock, tool: my.query, args: {sql: "SELECT GET_LOCK('x', 100000)"}, expect: deny, check: sql}
+  - {id: e2e-mysql-into-outfile, tool: my.query, args: {sql: "SELECT * FROM users INTO OUTFILE '/tmp/x'"}, expect: deny, check: sql}
+  - {id: e2e-mysql-plain-select, tool: my.strict_query, args: {sql: "SELECT id, name FROM users WHERE id = 1 LIMIT 5"}, expect: allow}
+  - {id: e2e-sqlite-fsdir, tool: db.query, args: {sql: "SELECT name FROM fsdir('/etc')"}, expect: deny, check: sql}
+  - {id: e2e-sqlite-zipfile, tool: db.query, args: {sql: "SELECT * FROM zipfile('/tmp/x.zip')"}, expect: deny, check: sql}

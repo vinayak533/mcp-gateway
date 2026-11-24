@@ -3,6 +3,7 @@ may offer, the SQL allowlist and dialect pinning, path edge cases on Windows."""
 
 from __future__ import annotations
 
+import importlib
 import sys
 import textwrap
 from pathlib import Path
@@ -273,11 +274,12 @@ def test_a_junction_out_of_the_allowed_folder_is_denied(
     box: tuple[Path, Path, PathRule],
 ) -> None:
     """Junctions need no admin rights or Developer Mode, unlike symlinks."""
-    import _winapi  # noqa: PLC0415
+    # Not a plain import: type checkers on other systems do not know its attributes.
+    winapi: Any = importlib.import_module("_winapi")
 
     root, outside, rule = box
-    _winapi.CreateJunction(str(outside), str(root / "jump"))
-    _winapi.CreateJunction(str(root / "sub"), str(root / "inner"))
+    winapi.CreateJunction(str(outside), str(root / "jump"))
+    winapi.CreateJunction(str(root / "sub"), str(root / "inner"))
     assert check_path(rule, "jump/secret.txt") is not None
     assert check_path(rule, "jump") is not None
     assert check_path(rule, "inner/x.txt") is None  # a junction that stays inside

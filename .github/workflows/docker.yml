@@ -1,0 +1,106 @@
+name: Docker
+
+# Builds the image natively on amd64 and arm64 runners and smoke-tests each one:
+# --check, --list-tools (starts the example servers inside the container) and
+# HTTP mode (/readyz, /metrics, then a SIGTERM that must stop it cleanly).
+# Publishing happens in release.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - config/**
+      - examples/**
+      - .github/workflows/docker.yml
+  schedule:
+    - cron: "23 2 * * *" # nightly: catches base-image and dependency drift
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: image / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          # Native arm64 runner (free for public repositories).
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: veto-mcp:ci
+          build-args: |
+            VERSION=ci
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Smoke test (version, --check, --list-tools)
+        run: |
+          set -euo pipefail
+          docker run --rm veto-mcp:ci --version
+          docker run --rm veto-mcp:ci --check --json | tee check.json
+          python3 -c "import json,sys; r=json.load(open('check.json')); sys.exit(0 if r['ok'] else 1)"
+          docker run --rm veto-mcp:ci --list-tools --json | tee tools.json
+          python3 -c "import json,sys; r=json.load(open('tools.json')); sys.exit(0 if r['ok'] and r['tools'] else 1)"
+          # A broken config is a JSON error and exit status 2, not a traceback.
+          set +e
+          docker run --rm -e MCP_GATEWAY__SERVE__PORT=0 veto-mcp:ci --check --json > bad.json
+          status=$?
+          set -e
+          test "$status" = 2
+          python3 -c "import json,sys; r=json.load(open('bad.json')); sys.exit(0 if r['error']['code']=='config_invalid' else 1)"
+
+      - name: Smoke test (HTTP mode, probes, metrics, graceful stop)
+        run: |
+          set -euo pipefail
+          token=ci-token-0123456789abcdef
+          docker run -d --name gw -p 127.0.0.1:8080:8080 \
+            -e MCP_GATEWAY__SERVE__TRANSPORT=streamable_http \
+            -e MCP_GATEWAY__SERVE__HOST=0.0.0.0 \
+            -e MCP_GATEWAY__SERVE__ALLOW_REMOTE=true \
+            -e MCP_GATEWAY__SERVE__AUTH_TOKEN="$token" \
+            -e MCP_GATEWAY_LOG_FORMAT=json \
+            veto-mcp:ci
+          for _ in $(seq 120); do
+            curl -fsS http://127.0.0.1:8080/livez >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/readyz
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8080/metrics | grep veto_mcp_downstream_up
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/metrics)" = 401
+          docker stop --time 30 gw
+          test "$(docker inspect -f '{{.State.ExitCode}}' gw)" = 0
+          docker logs gw 2>&1 | grep -q '"veto-mcp: stopping (signal SIGTERM)"'
+
+      - name: Container logs
+        if: failure()
+        run: docker logs gw || true

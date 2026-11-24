@@ -84,9 +84,21 @@ _RESULT_HIDDEN = re.compile(
 )
 
 
+# Characters that show nothing although Unicode files them under letters, marks and
+# symbols: the grapheme joiner, Hangul and Khmer fillers, the Braille blank, Mongolian
+# and other variation selectors (which can also spell out hidden text).
+BLANK_CODE_POINTS = (
+    *(0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
+    *range(0x180B, 0x1810),
+    *range(0xFE00, 0xFE10),
+    *range(0xE0100, 0xE01F0),
+)
+
+
 @functools.cache
 def _invisible() -> re.Pattern[str]:
-    """Every control, format, private-use and surrogate character but newline and tab.
+    """Every control, format, private-use and surrogate character but newline and tab,
+    and the blank ones (:data:`BLANK_CODE_POINTS`).
 
     Controls (Cc), surrogates (Cs) and private use (Co) are fixed ranges. Format
     characters (Cf) grow with each Unicode version, so they are read from this
@@ -103,6 +115,7 @@ def _invisible() -> re.Pattern[str]:
         + _span(0xF0000, 0xFFFFD)
         + _span(0x100000, 0x10FFFD)
         + cf
+        + "".join(re.escape(chr(cp)) for cp in BLANK_CODE_POINTS)
         + "]"
     )
 
@@ -140,13 +153,32 @@ def find_injection(text: str) -> str | None:
     The search runs on the text as a model would read it: terminal escapes and
     invisible characters removed (they can split a phrase without changing how
     it reads), control characters turned into spaces (they separate words), and
-    compatibility forms such as full-width letters folded (NFKC).
+    compatibility forms such as full-width letters folded (NFKC). More readings
+    are searched: words joined like an identifier (``_``, ``-``, ``.`` between
+    them, as in a property or tool name), the text backwards (what a
+    right-to-left override showed, once the override itself is removed), and
+    text spelled in invisible tag characters decoded to the ASCII it encodes
+    (a model may still read it, and a payload hidden that way is hostile).
     """
+    readings = []
     if not _PLAIN.fullmatch(text):
+        tagged = _TAG_RUN.findall(text)
+        if tagged:
+            readings.append(" ".join("".join(chr(ord(c) - _TAG_BASE) for c in r) for r in tagged))
         text = _invisible().sub("", _CONTROL.sub(" ", _ANSI.sub("", text)))
         text = unicodedata.normalize("NFKC", text)
-    match = _INJECTION.search(text)
-    return match.group(0) if match else None
+    for reading in (text, _JOINERS.sub(" ", text), text[::-1], *readings):
+        match = _INJECTION.search(reading)
+        if match:
+            return match.group(0)
+    return None
+
+
+_JOINERS = re.compile(r"[_.\-]+")
+"""What joins the words of an identifier; read as a space by :func:`find_injection`."""
+_TAG_BASE = 0xE0000
+_TAG_RUN = re.compile(f"[{chr(_TAG_BASE + 0x20)}-{chr(_TAG_BASE + 0x7E)}]+")
+"""A run of tag characters that each mirror a printable ASCII one (U+E0020 to U+E007E)."""
 
 
 # --------------------------------------------------------------------------- #

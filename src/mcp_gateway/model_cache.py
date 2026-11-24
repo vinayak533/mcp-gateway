@@ -102,6 +102,14 @@ class ProgressWatcher:
         return format_progress(self.done(), self.total)
 
 
+DOWNLOAD_THREAD = "model-download"
+
+
+def download_running() -> bool:
+    """Whether a background model download (:func:`run_in_daemon_thread`) is still going."""
+    return any(t.name == DOWNLOAD_THREAD and t.is_alive() for t in threading.enumerate())
+
+
 async def run_in_daemon_thread(
     fn: Callable[[], T], on_tick: Callable[[], None] | None = None, poll: float = POLL_SECONDS
 ) -> T:
@@ -119,7 +127,7 @@ async def run_in_daemon_thread(
         except BaseException as exc:  # handed to the waiting task below
             box["error"] = exc
 
-    thread = threading.Thread(target=target, name="model-download", daemon=True)
+    thread = threading.Thread(target=target, name=DOWNLOAD_THREAD, daemon=True)
     thread.start()
     while thread.is_alive():
         await anyio.sleep(poll)

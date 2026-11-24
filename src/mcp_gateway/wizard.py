@@ -71,8 +71,14 @@ class Console:
             self.out.write(f"{question} {hint} ")
             self.out.flush()
             answer = self.inp.readline()
-            if not answer:  # EOF
-                return default
+            if not answer:
+                # End of input: nobody is there. Windows' NUL device passes the
+                # isatty() check above, so this is where `init < NUL` lands. An
+                # unanswered question is not a yes (the defaults rewrite client
+                # configs), so stop instead of taking the default.
+                raise NotInteractiveError(
+                    f"{question!r} needs an answer, but the input ended; pass --yes"
+                )
             answer = answer.strip().lower()
             if not answer:
                 return default

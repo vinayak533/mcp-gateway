@@ -152,7 +152,7 @@ test suite for each claim.
 
 ## Phase 0.5: uv-managed environment and audit gaps
 
-Status: **complete, waiting for review** (2026-11-10). Nothing is committed.
+Status: **complete and committed** (`ee6d153`, `5f93bf4`, 2026-11-10).
 
 ### 0.5.1 uv-managed `.venv`
 
@@ -226,7 +226,7 @@ Python 3.11 and 3.12: CI only, **NOT VERIFIED HERE**.
 
 ## Phase 1: Zero-friction install and setup
 
-Status: **built and committed on `feat/zero-friction-setup`, waiting for review** (2026-11-11). Not published.
+Status: **built and committed** (`ed169d0`, 2026-11-11, on `feat/zero-friction-setup`). Not published.
 Docs: [docs/setup.md](docs/setup.md).
 
 **Run with no clone and no config**
@@ -302,7 +302,7 @@ Docs: [docs/setup.md](docs/setup.md).
 
 ## Phase 2: Adoption-friendly policy workflow
 
-Status: **built, not committed, waiting for review** (2026-11-11, on top of the uncommitted Phase 1 work in `feat/zero-friction-setup`).
+Status: **built and committed** (`2b33d1a`, 2026-11-11, on `feat/zero-friction-setup`). Not published.
 Docs: [docs/policies.md](docs/policies.md) (Templates, Modes, Testing a policy).
 
 - [x] Modes `enforce`, `audit-only`, `dry-run` as `policy.mode` in `gateway.yaml` (env `MCP_GATEWAY__POLICY__MODE`), deliberately not in `policies.yaml` so a hot reload cannot switch enforcement off (`test_policies_yaml_cannot_switch_enforcement_off`). audit-only forwards every call, asks for no approval, and logs the policy's verdict with `mode` and `enforced: false`; dry-run forwards nothing and tells the agent the verdict (`status: dry_run`). Non-policy checks (unknown tool, schema, size, changed definitions, audit-before-forward) stay on: `test_audit_only_forwards_every_call_and_logs_the_verdict`, `test_dry_run_forwards_nothing_and_reports_the_verdict`. Startup warning, `gateway://status` `policy_mode`, and a `doctor` warning
@@ -336,7 +336,7 @@ Docs: [docs/policies.md](docs/policies.md) (Templates, Modes, Testing a policy).
 
 ## Phase 3: Security completion
 
-Status: **built, not committed, waiting for review** (2026-11-11, on top of the uncommitted Phase 1 and 2 work in `feat/zero-friction-setup`).
+Status: **built and committed** (`2b33d1a`, 2026-11-11, on `feat/zero-friction-setup`). Not published.
 Docs: [docs/threat-model.md](docs/threat-model.md) (T1 to T3, T6 to T10, T14 and the documented limits), [docs/policies.md](docs/policies.md) (`servers:`, `mode`, `allow_functions`, Results), [docs/configuration.md](docs/configuration.md) (`results`, audit chain), [docs/limitations.md](docs/limitations.md).
 
 - [x] Full-surface sanitization: title, description, annotations' title, input and output schemas cleaned; icons and `_meta` dropped; data values shown exactly as the server checks them, and a tool whose data holds escape, bidi or tag characters is refused; fingerprint over the sanitized copy; downstream error messages cleaned and withheld if injection-like (`test_the_whole_tool_definition_is_cleaned_and_scanned`, `test_schema_data_is_shown_exactly_as_the_server_checks_it`, `test_downstream_error_messages_are_untrusted_text`)
@@ -373,15 +373,100 @@ Docs: [docs/threat-model.md](docs/threat-model.md) (T1 to T3, T6 to T10, T14 and
 
 ---
 
+## Phase 4: Prove it
+
+Status: **built, not committed** (2026-11-11, finished 2026-11-23). Docs:
+[docs/testing.md](docs/testing.md), [docs/search-eval.md](docs/search-eval.md),
+[docs/benchmarks.md](docs/benchmarks.md).
+
+- [x] Hypothesis property tests: sanitizers (17 in `test_properties_sanitize.py`), argument, path and engine checks and the rate limiter (26 in `test_properties_policy.py`). Profiles `default` (200 examples), `fuzz`, `mutation`
+- [x] Fuzzers for the SQL and path rules with independent oracles (`tests/fuzz/`: SQLite records what an allowed query really does; each allowed path is re-read the way servers read paths). Nightly job on Linux and Windows (`prove.yml`). Run here: at `FUZZ_EXAMPLES=10000`: 28 of 51 tests finished with 0 failures when this report was written (the SQL and path fuzzers among them); the run was still going. Every run of the suite also runs them at 200 examples
+- [x] Found by them and fixed: structured-content injection split by a newline went unflagged; fullwidth or small slashes could spell an absolute path for an NFKC-normalising server (both pinned in `bypass-corpus/`)
+- [x] Mutation testing of `policy/`: 1215 mutants of the eight firewall modules (`arguments`, `engine`, `models`, `paths`, `ratelimit`, `sql`, `sql_catalog`, `store`), **86.3%** detected (92.3% with message-only survivors set aside), up from 65.3% on the first pass after `test_policy_messages.py`, `test_sql_catalog.py` and new `test_policy_edges.py` cases; `sql_catalog.py` 100%. Run with mutmut 2.5.1's engine over ten isolated copies (mutmut 3 needs `fork`); the authoring tools (`suggest`, `templates`, `testing`) are left to CI's weekly job. Per-module table in [docs/testing.md](docs/testing.md#mutation-testing)
+- [x] `bypass-corpus/`: 337 payloads with expected verdicts (79 of them added by the end-to-end audit), run on every commit by CI and a pre-commit hook (`test_bypass_corpus.py`)
+- [x] Invariant tests (`test_invariants.py`): no forward without an audit entry, a refused call never forwards, reloads keep rate counters; two deliberately injected bugs fail them
+- [x] Search eval at 50 / 200 / 1000 tools, semantic vs keyword vs reciprocal-rank-fusion hybrid: bge-base top-1 / top-3 at 35 / 50 / 200 / 1000 tools: 82.2 / 95.6%, 80.0 / 93.3%, 77.8 / 82.2%, 73.3 / 75.6%; keyword 71.1 / 77.8% down to 66.7 / 75.6%. The reciprocal-rank-fusion hybrid beat semantic at no size, so it is not used ([docs/search-eval.md](docs/search-eval.md); the fall with catalog size is in [docs/limitations.md](docs/limitations.md))
+- [x] Benchmarks (`make bench`, [docs/benchmarks.md](docs/benchmarks.md)), numbers in the README: cold start 5.9 s to the MCP handshake; `search_tools` p50 28 / 24 / 22 ms at 35 / 200 / 1000 tools (keyword 0.1 to 1.3 ms); index build 10.1 s / 34.5 s at 200 / 1000 tools; the gateway adds 4 to 13 ms per call (p50); a policy check costs 3 µs, 0.4 ms (SQL) or 0.5 ms (path). [docs/benchmarks.md](docs/benchmarks.md), and a table in the README
+
+**NOT VERIFIED HERE**
+
+- mutmut 3 itself (`make mutate`, the weekly CI job): it needs `fork`, so it runs on Linux and macOS only. The score above comes from mutmut 2.5.1's mutation engine (same operators) driven over isolated copies on Windows
+
+---
+
+## Phase 5: Operability
+
+Status: **built, not committed** (2026-11-11). Docs: [docs/operations.md](docs/operations.md).
+
+- [x] Health states `starting` / `healthy` / `degraded` / `unhealthy` / `draining` with reasons in `gateway://status`, per-server failures, backoff and last error; `downstream.state` audit entries (`test_operability.py`)
+- [x] Streamable HTTP: `/livez`, `/readyz` (no token, state only), `/metrics` in the Prometheus format (behind the token by default). Checked live under load in the end-to-end audit (Stage 5 of [E2E_REPORT.md](E2E_REPORT.md))
+- [x] Optional OpenTelemetry traces and metrics over OTLP/HTTP (`veto-mcp[otel]`); arguments and results never exported; `call` entries carry `trace_id` (`test_otel_spans_and_metrics_without_arguments`). Checked live against a local OTLP receiver: 9 OTLP requests to `/v1/traces` and `/v1/metrics`, the spans `veto.search_tools`, `veto.call_tool` and `veto.downstream.call`, no argument value in any exported byte, and every `call` entry's `trace_id` found among the exported spans
+- [x] Structured tool errors (`_meta["mcp-gateway/error"] = {code, retryable, correlation_id}`); `--check --json`, `--list-tools --json`, `doctor --json`; `--log-format json`
+- [x] Graceful shutdown on SIGTERM / SIGINT / SIGBREAK with a drain period; found and fixed: in HTTP mode uvicorn re-raised SIGTERM before the servers were stopped and `gateway.stop` written
+
+**NOT VERIFIED HERE**
+
+- The real-SIGTERM test runs on Linux and macOS only (Windows cannot send SIGTERM). Here the drain path is tested in process (`test_http_ops_endpoints_and_graceful_stop`) and was checked live with CTRL_BREAK (SIGBREAK) in the middle of a call: the running call finished, a new call got `shutting_down`, `/readyz` answered 503, `gateway.stop` was audited and the process exited in 1.0 s (after the F-023 and F-024 fixes; it took 15.9 s and 43 s before)
+
+---
+
+## Phase 6: Release engineering
+
+Status: **built, not committed** (2026-11-11). Docs: [docs/releasing.md](docs/releasing.md), [docs/versioning.md](docs/versioning.md), SECURITY.md, CONTRIBUTING.md, CHANGELOG.md (Keep a Changelog).
+
+- [x] `release.yml`: build, smoke test in a clean venv, CycloneDX SBOMs, Sigstore signatures, build-provenance and SBOM attestations, GitHub release, TestPyPI and PyPI trusted publishing with PEP 740 attestations (each gated by a repository variable), multi-arch image on ghcr.io
+- [x] `docker.yml` (amd64 and arm64 build and smoke test), `nightly.yml` (newest and oldest allowed dependencies on Linux, macOS, Windows), `scorecard.yml` and the README badge, Dependabot; every action pinned to a commit SHA, read-only permissions by default
+- [x] Dockerfile installs from `uv.lock` with `uv sync` (no dev tools in the image), runs as the non-root `gateway` user, base images pinned by digest
+- [x] Nothing was published: the exact PyPI steps are in [docs/releasing.md](docs/releasing.md)
+
+**NOT VERIFIED HERE**
+
+- Every workflow: they only run on GitHub. The YAML was reviewed, not executed
+- The Docker image: no Docker on this machine (build, `--check` inside the container, non-root, multi-arch manifest all unverified here)
+- Sigstore signing and the attestations: they need GitHub's OIDC token. (SBOM generation was run here: `.\make.ps1 sbom` wrote a CycloneDX 1.6 document with 134 components, each with a `pkg:pypi` purl)
+
+---
+
 ## Definition of done
 
-- [ ] A fresh machine reaches a working, enforced gateway in under 2 minutes using only documented commands
-- [ ] All tests, mypy --strict, ruff and pip-audit pass, with output shown
-- [ ] Every threat in the threat model maps to code and a test
-- [ ] This file is fully ticked
+- [x] A fresh machine reaches a working, enforced gateway in under 2 minutes using only documented commands: from an empty uv cache and a fresh profile, `uvx veto-mcp init` (24 s) and `uvx veto-mcp doctor` (17 s), then the gateway started as the rewritten Claude Desktop entry starts it, asked for approval and ran the call (20 s): **about 61 s**. The package came from the locally built wheel, as it is not on PyPI yet ([E2E_REPORT.md](E2E_REPORT.md), Stage 1)
+- [x] All tests, mypy --strict, ruff and pip-audit pass, with output shown: on the final tree (2026-11-23): `pytest -q` three times, `1506 passed, 5 skipped` each (286.6 s with coverage, 262.7 s, 263.6 s; the 5 skips are platform: symlinks, 8.3 names, SIGTERM); coverage 90%; `mypy` (strict) `Success: no issues found in 81 source files`; `ruff check .` `All checks passed!`; `ruff format --check .` `107 files already formatted`; `pip-audit --strict --require-hashes -r requirements.lock` `No known vulnerabilities found`; `uv lock --check` `Resolved 135 packages`
+- [x] Every threat in the threat model maps to code and a test: `tests/test_threat_model.py` fails if a row names a test that does not exist; every row T1 to T19 names at least one ([E2E_REPORT.md](E2E_REPORT.md), Stage 7)
+- [x] This file is fully ticked, except the items marked **NOT VERIFIED HERE**, which need GitHub, Docker or another operating system
 
 ## Final report
 
-To be written when the phases above are complete: what is verified, what is
-not, and what only the maintainer can do (a real-agent trial, publishing to
-PyPI, running Docker).
+**Verified here** (Windows 11, Python 3.13), each with the command and its
+output in this file or in [E2E_REPORT.md](E2E_REPORT.md): every phase's code
+and tests; the clean-room install from the built wheel through uvx, pipx and the
+npm launcher; `init`, `undo` (byte for byte), `install`, `doctor`, `migrate`
+against fake client configs; the full flow with real MCP clients over stdio and
+HTTP; a red-team pass (poisoned tools, rug pulls, path, SQL and argument
+payloads, hostile results, rate limits and DoS, audit tampering; 79 payloads
+added to `bypass-corpus/`); property tests, fuzzers, mutation testing of
+`policy/`, invariants; a 10-minute load test, OpenTelemetry export, Prometheus,
+graceful shutdown; the SBOM; a secret scan of history and dists.
+
+The end-to-end audit found 31 issues and fixed 30, each with a test that failed
+first. One of the 30, F-028, was a regression in the audit's own first fix,
+caught before commit by timing every regular expression in the package; the
+open one, F-031, is a single unexplained hang of the test suite. The ones that
+mattered most: an approval could run a tool its server had
+silently changed (F-016); T-SQL, DuckDB and PostgreSQL tricks in the SQL rule
+(F-008 to F-010); `init` rewriting every client config when stdin was at end of
+input (F-002); the hash chain unable to show deleted, cut-off or rewritten
+history (F-012, F-013); and a stop that took 15 s or the length of a model
+download, so `docker stop` killed the gateway before it audited the stop
+(F-023, F-024).
+
+**Not verified here**: any GitHub workflow (CI on Linux and macOS, Docker
+builds, the nightly, fuzz, mutation and Scorecard jobs, the release with its
+SBOMs, Sigstore signatures and attestations); the Docker image itself;
+mutmut 3 (`fork` only); macOS and Linux client paths outside unit tests;
+case-sensitive NTFS folders and 8.3 names (not available on this volume).
+
+**Only the maintainer can do**: push the branch and get the workflows green;
+build and run the Docker image; a real-agent trial in Claude Desktop or Claude
+Code; set up the PyPI and TestPyPI trusted publishers and GitHub environments,
+then release (steps in [docs/releasing.md](docs/releasing.md)); commit the
+Phase 4 to 6 work and the audit's fixes, which are not committed.

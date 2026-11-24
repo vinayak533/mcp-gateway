@@ -19,7 +19,10 @@ reports to stdout.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -78,6 +81,13 @@ def _config_options(parser: argparse.ArgumentParser, *, sub: bool = False) -> No
         default=default,
         help="env: MCP_GATEWAY_LOG_LEVEL (default INFO)",
     )
+    parser.add_argument(
+        "--log-format",
+        choices=["text", "json"],
+        type=str.lower,
+        default=default,
+        help="stderr log lines as text or one JSON object each (env: MCP_GATEWAY_LOG_FORMAT)",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -98,6 +108,12 @@ def _parser() -> argparse.ArgumentParser:
         "--list-tools",
         action="store_true",
         help="connect to every downstream server, log its tools, and exit",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="serve_json",
+        help="with --check or --list-tools: print the result as JSON on stdout",
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
@@ -208,6 +224,16 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     verify.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    verify.add_argument(
+        "--expect",
+        action="append",
+        default=[],
+        metavar="HASH",
+        help=(
+            "a last hash an earlier verify printed (repeatable): fail if that entry is gone, "
+            "which shows the newest entries were cut off or the log was rewritten"
+        ),
+    )
     verify.add_argument("--json", action="store_true", help="machine-readable output")
     _config_options(verify, sub=True)
 
@@ -303,16 +329,48 @@ def _load(args: argparse.Namespace) -> LoadedConfig:
         config=getattr(args, "config", None),
         policies=getattr(args, "policies", None),
         log_level=getattr(args, "log_level", None),
+        log_format=getattr(args, "log_format", None),
     )
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, fmt=settings.log_format)
     return load_config(settings)
 
 
-async def _list_tools(loaded: LoadedConfig) -> int:
+def _print_json(document: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(document, indent=2) + "\n")
+
+
+async def _list_tools(loaded: LoadedConfig, as_json: bool = False) -> int:
     # Imported here so --check stays fast and does not import the MCP client stack.
     from mcp_gateway.downstream import DownstreamManager  # noqa: PLC0415
 
     async with DownstreamManager(loaded.gateway) as manager:
+        healthy = all(s.state == "ready" for s in manager.status())
+        if as_json:
+            _print_json(
+                {
+                    "ok": healthy,
+                    "version": __version__,
+                    "servers": [
+                        {
+                            "name": s.name,
+                            "state": s.state,
+                            "tools": s.tool_count,
+                            "protocol_version": s.protocol_version,
+                            "last_error": s.last_error,
+                        }
+                        for s in manager.status()
+                    ],
+                    "tools": [
+                        {
+                            "name": t.qualified_name,
+                            "server": t.server,
+                            "description": (t.tool.description or "").strip(),
+                        }
+                        for t in manager.tools()
+                    ],
+                }
+            )
+            return EXIT_OK if healthy else EXIT_UNHEALTHY
         for status in manager.status():
             log.info(
                 "server %s: %s, %d tools%s",
@@ -324,31 +382,70 @@ async def _list_tools(loaded: LoadedConfig) -> int:
         for tool in manager.tools():
             summary = (tool.tool.description or "").strip().splitlines()
             log.info("  %s  %s", tool.qualified_name, summary[0] if summary else "")
-        healthy = all(s.state == "ready" for s in manager.status())
     return EXIT_OK if healthy else EXIT_UNHEALTHY
 
 
-def _describe_sources(loaded: LoadedConfig) -> None:
+def _describe_sources(loaded: LoadedConfig) -> list[str]:
+    """Log (and return) what a person should know about where the config came from."""
+    warnings: list[str] = []
     where = loaded.settings
     if where.config is None:
         log.info(
             "no gateway.yaml found: running with no downstream servers. Run `veto-mcp init` "
             "to import the servers your MCP clients use."
         )
+        warnings.append("no gateway.yaml found: no downstream servers")
     if loaded.policy_source == "none" and loaded.gateway.servers:
         log.warning(
             "no policy file: every tool call needs a person's approval. Write "
             "policies.yaml next to %s to allow the tools you trust.",
             where.config,
         )
+        warnings.append("no policy file: every tool call needs a person's approval")
+    if loaded.gateway.policy.mode != "enforce":
+        warnings.append(f"policy.mode is {loaded.gateway.policy.mode}: the policy is not enforced")
+    return warnings
+
+
+def _check_report(loaded: LoadedConfig, warnings: list[str]) -> dict[str, Any]:
+    cfg = loaded.gateway
+    return {
+        "ok": True,
+        "version": __version__,
+        "config": str(loaded.settings.config) if loaded.settings.config else None,
+        "policies": str(loaded.settings.policies) if loaded.settings.policies else None,
+        "policy_source": loaded.policy_source,
+        "policy_rules": len(loaded.policies.rules),
+        "policy_mode": cfg.policy.mode,
+        "servers": {
+            "enabled": [s.name for s in cfg.enabled_servers],
+            "disabled": [s.name for s in cfg.servers if not s.enabled],
+        },
+        "transport": cfg.serve.transport,
+        "telemetry": {
+            "otel": cfg.telemetry.otel.enabled,
+            "prometheus": cfg.serve.transport == "streamable_http"
+            and cfg.telemetry.prometheus.enabled,
+        },
+        "warnings": warnings,
+    }
 
 
 def _serve_main(args: argparse.Namespace) -> int:
+    from mcp_gateway import errors  # noqa: PLC0415
+
+    as_json = getattr(args, "serve_json", False)
+    if as_json and not (getattr(args, "check", False) or getattr(args, "list_tools", False)):
+        sys.stderr.write("veto-mcp: --json only applies to --check and --list-tools\n")
+        return EXIT_CONFIG
     try:
         loaded = _load(args)
     except ConfigError as exc:
         # A readable report and a non-zero exit, never a traceback.
-        sys.stderr.write(f"veto-mcp: {exc}\n")
+        if as_json:
+            _print_json(errors.config_error(exc))
+        else:
+            sys.stderr.write(f"veto-mcp: {exc}\n")
         return EXIT_CONFIG
 
     install_secret_redaction(iter_secret_values(loaded.gateway))
@@ -360,25 +457,51 @@ def _serve_main(args: argparse.Namespace) -> int:
         len(loaded.gateway.servers),
         len(loaded.policies.rules),
     )
-    _describe_sources(loaded)
+    warnings = _describe_sources(loaded)
     if getattr(args, "check", False):
+        if as_json:
+            _print_json(_check_report(loaded, warnings))
         return EXIT_OK
     if getattr(args, "list_tools", False):
-        return anyio.run(_list_tools, loaded)
+        return anyio.run(_list_tools, loaded, as_json)
     return _serve(loaded)
 
 
 def _serve(loaded: LoadedConfig) -> int:
+    from mcp_gateway.logging_setup import RUN_ID  # noqa: PLC0415
     from mcp_gateway.server import run  # noqa: PLC0415
 
     try:
         anyio.run(run, loaded)
     except OSError as exc:
-        sys.stderr.write(f"veto-mcp: startup failed: {exc}\n")
+        sys.stderr.write(f"veto-mcp: startup failed: {exc} (run id {RUN_ID})\n")
         return EXIT_STARTUP
     except KeyboardInterrupt:
         pass
-    return EXIT_OK
+    return _exit_without_waiting_for_downloads(EXIT_OK)
+
+
+def _exit_without_waiting_for_downloads(code: int) -> int:
+    """Return ``code``, or end the process now if the model download is unfinished.
+
+    huggingface_hub downloads in a ``ThreadPoolExecutor``, and Python joins its
+    workers at exit even when the pool was started from a daemon thread, so a
+    normal exit would wait for the rest of the download (minutes, on a first
+    run). The gateway has stopped and audited by now; the partial download is
+    resumed on the next start.
+    """
+    from mcp_gateway import model_cache  # noqa: PLC0415
+
+    if not model_cache.download_running():
+        return code
+    logging.getLogger("mcp_gateway").info(
+        "search: leaving the model download unfinished; it resumes on the next start"
+    )
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):  # a closed or broken pipe
+            stream.flush()
+    os._exit(code)
 
 
 # --------------------------------------------------------------------------- #
@@ -441,7 +564,12 @@ def _doctor_main(args: argparse.Namespace) -> int:
             config=getattr(args, "config", None), policies=getattr(args, "policies", None)
         )
     except ConfigError as exc:
-        sys.stderr.write(f"veto-mcp doctor: {exc}\n")
+        if args.json:
+            from mcp_gateway import errors  # noqa: PLC0415
+
+            _print_json(errors.config_error(exc))
+        else:
+            sys.stderr.write(f"veto-mcp doctor: {exc}\n")
         return EXIT_CONFIG
     checks = doctor.run(
         settings, servers=not args.no_servers, model=not args.no_model, timeout=args.timeout
@@ -707,7 +835,13 @@ def _audit_main(args: argparse.Namespace) -> int:
         except ConfigError as exc:
             sys.stderr.write(f"veto-mcp audit verify: {exc}\n")
             return EXIT_CONFIG
-    report = audit.verify_chain(path)
+    bad = [h for h in args.expect if not audit.is_entry_hash(h.strip().lower())]
+    if bad:
+        sys.stderr.write(
+            f"veto-mcp audit verify: --expect takes an entry hash (64 hex digits), not {bad[0]!r}\n"
+        )
+        return EXIT_CONFIG
+    report = audit.verify_chain(path, expect=args.expect)
     if not report.files:
         sys.stderr.write(f"veto-mcp audit verify: no audit log at {path}\n")
         return EXIT_UNHEALTHY
@@ -720,6 +854,8 @@ def _audit_main(args: argparse.Namespace) -> int:
                 "unchained": report.unchained,
                 "complete_history": report.complete_history,
                 "last_hash": report.last_hash,
+                "expected_found": report.expected_found,
+                "expected_missing": report.expected_missing,
                 "problems": report.problems,
                 "warnings": report.warnings,
             },
@@ -742,9 +878,11 @@ def _audit_main(args: argparse.Namespace) -> int:
         out.write(f"FAIL: {problem}\n")
     if report.ok:
         out.write(f"OK: the chain is intact. Last hash: {report.last_hash}\n")
+        if report.expected_found:
+            out.write(f"{len(report.expected_found)} noted hash(es) found.\n")
         out.write(
-            "(This cannot show that the newest entries were removed: keep the last hash "
-            "somewhere else to check that later.)\n"
+            "(The chain alone cannot show that the newest entries were removed: keep the "
+            "last hash somewhere else and pass it to --expect later.)\n"
         )
         return EXIT_OK
     return EXIT_UNHEALTHY
@@ -764,10 +902,26 @@ COMMANDS = {
 }
 
 
+def _never_fail_on_encoding() -> None:
+    """Make stdout and stderr escape what the console's code page cannot show.
+
+    A Windows console or pipe defaults to a legacy code page (cp1252), and
+    server names, tool names and paths come from other people's files. With
+    the default ``strict`` handler one snowman in a server name aborts
+    ``init`` half way with a traceback. The encoding itself is left alone
+    (the MCP transport opens its own UTF-8 stream over the same descriptor).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _never_fail_on_encoding()
     args = _parser().parse_args(argv)
-    if args.command is not None and (args.check or args.list_tools):
-        sys.stderr.write("veto-mcp: --check and --list-tools only apply to serving\n")
+    if args.command is not None and (args.check or args.list_tools or args.serve_json):
+        sys.stderr.write("veto-mcp: --check, --list-tools and --json only apply to serving\n")
         return EXIT_CONFIG
     return COMMANDS[args.command](args)
 

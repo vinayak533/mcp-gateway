@@ -14,6 +14,8 @@ from typing import Any
 import numpy as np
 import pytest
 import yaml
+from hypothesis import HealthCheck, settings
+from hypothesis.database import DirectoryBasedExampleDatabase
 
 from mcp_gateway.config import (
     LoadedConfig,
@@ -29,6 +31,40 @@ TEST_SERVERS = Path(__file__).resolve().parent / "servers"
 
 # CI sets this so model-dependent tests fail instead of silently skipping.
 REQUIRE_MODEL = os.environ.get("MCP_GATEWAY_REQUIRE_MODEL") == "1"
+
+# --------------------------------------------------------------------------- #
+# Hypothesis profiles (HYPOTHESIS_PROFILE=...). Failing examples are kept in
+# .cache/hypothesis and replayed first on the next run.
+# --------------------------------------------------------------------------- #
+_HYPOTHESIS_DB = DirectoryBasedExampleDatabase(ROOT / ".cache" / "hypothesis")
+# The everyday run: enough examples to matter, quick enough for every commit.
+settings.register_profile(
+    "default",
+    max_examples=200,
+    deadline=None,
+    database=_HYPOTHESIS_DB,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+# The scheduled fuzz job (make fuzz): many more examples, same database, so a
+# failure it finds is replayed by every later run on that machine.
+settings.register_profile(
+    "fuzz",
+    max_examples=int(os.environ.get("FUZZ_EXAMPLES", "20000")),
+    deadline=None,
+    database=_HYPOTHESIS_DB,
+    suppress_health_check=list(HealthCheck),
+)
+# Mutation testing (make mutate) runs the suite once per mutant: few examples,
+# no database and no randomness, so a mutant's verdict does not depend on luck.
+settings.register_profile(
+    "mutation",
+    max_examples=40,
+    deadline=None,
+    database=None,
+    derandomize=True,
+    suppress_health_check=list(HealthCheck),
+)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
 
 
 @pytest.fixture

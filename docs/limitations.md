@@ -8,6 +8,15 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **It is one layer, not the only one.** Give downstream servers the least
   privilege they need: a read-only database role, a sandboxed file root, scoped
   API tokens. The gateway's checks are a second line, not a replacement.
+- **It only sees what is routed through it.** An agent that also has MCP
+  servers configured next to the gateway, or its own built-in tools (a shell,
+  file editing, web fetch: Claude Code's `Bash`, `Edit` and `WebFetch`, for
+  example), can do through them what the policy forbids, and none of it is
+  checked or audited. `init` offers to make the gateway the client's only MCP
+  server, and `veto-mcp doctor` reports the bypasses it can see (other MCP
+  entries, no client using the gateway, client shell tools, shell-like
+  downstream servers); turning off the client's own tools is the client's
+  setting, not the gateway's.
 - **SQL is checked with sqlglot, not your database's parser.** Differences
   between the two could let a crafted statement through. Unparseable, opaque,
   commented and multi-statement SQL is denied to narrow that gap.
@@ -38,20 +47,34 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   why). A `default` or `enum` value with hidden characters is shown to the
   model cleaned but never rewritten: the server's own value is what is checked
   and sent.
+- **Some schemas cannot be checked, and their calls are denied.** A `$ref` to
+  another document, a check that takes over a second, or `patternProperties`
+  together with `unevaluatedProperties`. The denial says which.
 - **Allowed tools can still leak data.** If a rule allows a tool that sends data
   out (HTTP, email, chat), an injected agent can use it. Use `require_approval`.
 - **Elicitation approvals depend on the client.** A client that auto-accepts
   elicitations approves everything. `terminal` and `web` approvals do not
   depend on the agent's client.
 - **The audit log is local; its hash chain shows edits, not every tampering.**
-  `veto-mcp audit verify` finds an entry changed, removed or inserted, but not
-  the newest entries being cut off or the whole log rewritten. Keep the last
-  hash elsewhere or ship the log off the machine if that matters.
+  `veto-mcp audit verify` finds an entry changed, removed or inserted, and the
+  oldest entries removed (other than by rotation). It finds
+  the newest entries cut off, or the whole log rewritten, only against a hash
+  you noted earlier and kept somewhere else (`verify --expect HASH`); entries
+  after the last noted hash can still be cut off unseen. Ship the log off the
+  machine if that matters.
 - **No multi-user model.** One stdio process serves one client; over HTTP every
   holder of the bearer token is the same principal.
 - **Tool-definition pinning lasts for one gateway run.** A server that serves a
   poisoned definition from the very first connection is pinned in that state;
   pinning catches *changes*, not a bad first impression. Review new servers.
+- **A change a server does not announce is seen late.** A server that changes a
+  tool without `tools/list_changed` (or, on protocol 2026-07-28, without
+  offering `subscriptions/listen`, so it cannot announce it) is caught at the
+  next health probe, up to `health_check_seconds` (10 s) later. Calls in that
+  window are still validated against the pinned schema and the model still
+  sees the pinned description, but they reach the changed server. Approved
+  calls are re-checked with a fresh `tools/list` before they run. Lower
+  `health_check_seconds` for servers you trust less.
 
 ## Search
 
@@ -60,6 +83,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   top-1; with the default threshold the right tool is visible for at least 90%
   of queries. Your tool catalog will differ; rerun `make eval-search` with your
   own queries.
+- **Accuracy falls as the catalog grows.** With synthetic look-alike tools added,
+  bge-base's top-3 goes from 95.6% (35 tools) to 93.3% (50), 82.2% (200) and
+  75.6% (1000); top-1 from 82.2% to 73.3%. Keyword search and a keyword +
+  semantic hybrid did no better at any size, so the gateway does not use them
+  while the model is available. With hundreds of tools, give them descriptive
+  names and descriptions, or split them across gateways.
 - Search is English-oriented (bge-base-en-v1.5).
 - The first start loads the model (about 1 s, about 530 MiB of memory for
   bge-base on CPU). bge-small needs about 210 MiB but scored below the 90% top-3
@@ -69,6 +98,10 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 
 - Downstream transports: stdio and Streamable HTTP (no legacy SSE).
 - Agent-facing transports: stdio and Streamable HTTP.
+- The HTTP endpoint has no request-header timeout of its own: in the audit, 300
+  half-open (slow-loris) connections stayed open for the whole test, though
+  `/livez` and real calls kept answering. Keep it on loopback (the default) or
+  behind a reverse proxy that times out slow clients.
 - Only `tools` are proxied. Downstream resources and prompts are not exposed.
 - Elicitation approvals need a client that supports elicitation; otherwise the
   next configured method is used, and with none available the call is denied.

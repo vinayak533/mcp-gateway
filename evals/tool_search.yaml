@@ -26,11 +26,11 @@ distractors:
   - {name: calendar.list_events, description: List upcoming calendar events in a date range., params: [start, end]}
   - {name: calendar.find_free_time, description: Find a free meeting slot for several people., params: [attendees, duration_minutes]}
   - {name: mail.send_email, description: Send an email to one or more recipients., params: [to, subject, body]}
-  - {name: mail.search_inbox, description: Search received emails by sender, subject or text., params: [query]}
+  - {name: mail.search_inbox, description: "Search received emails by sender, subject or text.", params: [query]}
   - {name: drive.upload_file, description: Upload a file to cloud storage (Google Drive)., params: [name, content, folder]}
   - {name: drive.search_files, description: Search documents and files stored in Google Drive by name., params: [query]}
   - {name: notes_app.create_note, description: Create a note in the user's personal notes app (synced to phone)., params: [title, text]}
-  - {name: analytics.run_report, description: Run a saved analytics report (page views, sessions) for a date range., params: [report_id, start, end]}
+  - {name: analytics.run_report, description: "Run a saved analytics report (page views, sessions) for a date range.", params: [report_id, start, end]}
   - {name: web.fetch_url, description: Download a web page and return its text., params: [url]}
   - {name: web.search, description: Search the web and return result links., params: [query, count]}
   - {name: maps.get_directions, description: Get driving or walking directions between two places., params: [origin, destination, mode]}

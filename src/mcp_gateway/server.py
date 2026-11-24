@@ -27,27 +27,36 @@ The agent sees exactly two tools:
        for text that looks like instructions to the model, which is flagged,
        stripped or blocked (:mod:`mcp_gateway.results`).
 
-Errors come back as MCP tool errors (``isError: true``) with a reason and a
-correlation id, never as crashes.
+Errors come back as MCP tool errors (``isError: true``) with a reason, a
+stable code and a correlation id (:mod:`mcp_gateway.errors`), never as crashes.
+
+Operability: :meth:`Gateway.health` (starting / healthy / degraded /
+unhealthy / draining), downstream state changes in the audit log, optional
+OpenTelemetry (:mod:`mcp_gateway.telemetry`), ``/livez`` ``/readyz``
+``/metrics`` over HTTP (:mod:`mcp_gateway.ops`) and a graceful drain on
+SIGTERM (:mod:`mcp_gateway.shutdown`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
+import socket
+import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import Annotated, Any, Literal, Self, cast
 
 import anyio
 import anyio.abc
 import anyio.to_thread
-import jsonschema
 import mcp_types
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
@@ -74,9 +83,12 @@ from mcp_gateway.downstream import (
     DownstreamProtocolError,
     DownstreamTimeoutError,
     DownstreamTool,
+    ServerStatus,
     ServerUnavailableError,
     ToolNotFoundError,
+    split_qualified,
 )
+from mcp_gateway.errors import META_ERROR, tool_error_meta
 from mcp_gateway.index import (
     Embedder,
     FastEmbedEmbedder,
@@ -84,7 +96,7 @@ from mcp_gateway.index import (
     ModelUnavailableError,
     ToolIndex,
 )
-from mcp_gateway.logging_setup import correlation_id, known_secrets
+from mcp_gateway.logging_setup import RUN_ID, correlation_id, known_secrets
 from mcp_gateway.policy.engine import PolicyDecision
 from mcp_gateway.policy.store import PolicyStore
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
@@ -96,6 +108,9 @@ from mcp_gateway.sanitize import (
     tool_injection,
     tool_problem,
 )
+from mcp_gateway.schema_check import SchemaCheckError, check_arguments, compile_schema
+from mcp_gateway.shutdown import Shutdown
+from mcp_gateway.telemetry import Telemetry, current_trace_ids
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +120,7 @@ MAX_TOOL_NAME = 300
 # server can invent names without end; the set that remembers them must not grow).
 MAX_REJECTIONS_RECORDED = 1000
 EXPIRE_EVERY_SECONDS = 5.0
+MAX_VALIDATORS = 5000
 
 Status = Literal[
     "ok",
@@ -125,8 +141,11 @@ Status = Literal[
     "downstream_error",
     "audit_unavailable",
     "dry_run",
+    "shutting_down",
+    "cancelled",
     "internal_error",
 ]
+HealthState = Literal["starting", "healthy", "degraded", "unhealthy", "draining"]
 
 INSTRUCTIONS = """\
 This server is a security gateway in front of many tools. It exposes two tools:
@@ -216,12 +235,12 @@ class _Denied(Exception):
         self.message = message
 
 
-def _error_result(message: str, cid: str) -> mcp_types.CallToolResult:
-    text = f"{message}\n(mcp-gateway correlation id: {cid})"
+def _error_result(message: str, cid: str, code: str) -> mcp_types.CallToolResult:
+    text = f"{message}\n(mcp-gateway error {code}; correlation id: {cid})"
     return mcp_types.CallToolResult(
         content=[mcp_types.TextContent(type="text", text=text)],
         is_error=True,
-        meta={META_CID: cid},
+        meta={META_CID: cid, META_ERROR: tool_error_meta(code, cid)},
     )
 
 
@@ -263,6 +282,7 @@ class Gateway:
         embedder_factory: EmbedderFactory | None = None,
         approvers: Mapping[str, Approver] | None = None,
         audit: AuditLog | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         """``embedder`` is used as given. Otherwise ``embedder_factory`` (default: the
         configured FastEmbed model) makes one from the cache, and while it cannot,
@@ -271,6 +291,14 @@ class Gateway:
         cfg = loaded.gateway
         self.config = cfg
         self.metrics = Metrics()
+        self.telemetry = telemetry or Telemetry(cfg.telemetry.otel)
+        self.started = False
+        self.draining = False
+        self.stop_reason: str | None = None
+        self._inflight = 0
+        self._idle = anyio.Event()
+        self._idle.set()
+        self._policy_reload_failed = False
         secrets = [*iter_secret_values(cfg), *known_secrets()]
         self.audit = audit or AuditLog(
             cfg.audit.path,
@@ -279,7 +307,9 @@ class Gateway:
             redactor=Redactor(cfg.audit.max_value_chars, secrets),
         )
         self._result_redactor = ResultRedactor(secrets)
-        self.manager = DownstreamManager(cfg, on_tools_changed=self._on_tools_changed)
+        self.manager = DownstreamManager(
+            cfg, on_tools_changed=self._on_tools_changed, on_state_change=self._on_server_state
+        )
         self.policy = PolicyStore(
             loaded.settings.policies,
             loaded.policies,
@@ -333,8 +363,11 @@ class Gateway:
             tg.start_soon(self._reindex_on_change)
             tg.start_soon(self._expire_approvals)
             self._stack = stack.pop_all()
+        self.started = True
+        self.telemetry.observe(self.status)
         self.audit.try_write(
             "gateway.start",
+            run_id=RUN_ID,
             servers=[s.name for s in self.config.enabled_servers],
             tools=len(self._visible),
             policy_rules=len(self.loaded.policies.rules),
@@ -359,8 +392,94 @@ class Gateway:
     ) -> None:
         stack, self._stack = self._stack, None
         if stack is not None:
-            self.audit.try_write("gateway.stop", metrics=self.metrics.snapshot())
-            await stack.__aexit__(exc_type, exc_val, exc_tb)
+            try:
+                await stack.__aexit__(exc_type, exc_val, exc_tb)
+            finally:
+                # After the downstream servers are closed: the entry says they are.
+                self.audit.try_write(
+                    "gateway.stop",
+                    run_id=RUN_ID,
+                    reason=self.stop_reason or ("error" if exc_type else "stopped"),
+                    metrics=self.metrics.snapshot(),
+                )
+                await anyio.to_thread.run_sync(self.telemetry.shutdown)
+
+    # -- health and shutdown ------------------------------------------------- #
+    def _on_server_state(self, status: ServerStatus, reason: str | None) -> None:
+        """Audit every downstream state change, with the retry schedule."""
+        retry_in = status.retry_in()
+        self.audit.try_write(
+            "downstream.state",
+            server=status.name,
+            state=status.state,
+            reason=clean_text(reason, 500) if reason else None,
+            failures=status.failures or None,
+            max_attempts=status.max_attempts if status.state in ("backoff", "failed") else None,
+            retry_in_s=round(retry_in, 2) if retry_in is not None else None,
+            restarts=status.restarts or None,
+        )
+
+    def health(self) -> tuple[HealthState, list[str]]:
+        """The gateway's health state and the reasons it is not ``healthy``."""
+        if self.draining:
+            return "draining", [f"shutting down ({self.stop_reason or 'requested'})"]
+        if not self.started:
+            return "starting", ["starting up"]
+        if not self.audit.healthy:
+            return "unhealthy", ["the audit log cannot be written, so no call can run"]
+        servers = self.manager.status()
+        if servers and all(s.state == "failed" for s in servers):
+            return "unhealthy", ["every downstream server failed and was given up"]
+        reasons: list[str] = []
+        for s in servers:
+            if s.state == "failed":
+                reasons.append(f"{s.name}: failed after {s.failures} attempt(s); restart needed")
+            elif s.state == "backoff":
+                wait = s.retry_in()
+                when = f", next in {wait:.1f}s" if wait is not None else ""
+                reasons.append(
+                    f"{s.name}: reconnecting (attempt {s.failures}/{s.max_attempts}{when})"
+                )
+            elif s.state != "ready":
+                reasons.append(f"{s.name}: {s.state}")
+        if self.changed_tools:
+            reasons.append(f"{len(self.changed_tools)} tool(s) blocked: definition changed")
+        if self._policy_reload_failed:
+            reasons.append("the last policy reload was rejected; the previous policy is in use")
+        return ("degraded" if reasons else "healthy"), reasons
+
+    async def drain(self, grace_seconds: float, forced: anyio.Event | None = None) -> int:
+        """Refuse new calls, then wait up to ``grace_seconds`` for running ones.
+
+        Returns how many calls were still running when the wait ended.
+        """
+        self.draining = True
+        log.info(
+            "shutting down (%s): %d call(s) running, waiting up to %gs",
+            self.stop_reason or "requested",
+            self._inflight,
+            grace_seconds,
+        )
+        self.audit.try_write(
+            "gateway.draining", run_id=RUN_ID, reason=self.stop_reason, inflight=self._inflight
+        )
+        with anyio.move_on_after(grace_seconds):
+            async with anyio.create_task_group() as tg:
+
+                async def idle() -> None:
+                    await self._idle.wait()
+                    tg.cancel_scope.cancel()
+
+                async def force() -> None:
+                    if forced is not None:
+                        await forced.wait()
+                        tg.cancel_scope.cancel()
+
+                tg.start_soon(idle)
+                tg.start_soon(force)
+        if self._inflight:
+            log.warning("shutting down with %d call(s) still running", self._inflight)
+        return self._inflight
 
     def _on_tools_changed(self) -> None:
         self._tools_changed.set()
@@ -429,17 +548,33 @@ class Gateway:
             log.warning("search: %s. %s", exc, OFFLINE_HINT)
             self.audit.try_write("search.model_unavailable", model=search.model, error=str(exc))
             return
-        async with self._refresh_lock:
-            index = self._semantic_index(embedder)
-            tools = list(self._visible.values())
-            await anyio.to_thread.run_sync(index.rebuild, tools, self._registry_generation)
-            self._embedder, self.index = embedder, index
-            self.search_mode, self.search_detail = "semantic", embedder.name
+        except Exception as exc:
+            self._model_failed(exc)
+            return
+        try:
+            async with self._refresh_lock:
+                index = self._semantic_index(embedder)
+                tools = list(self._visible.values())
+                await anyio.to_thread.run_sync(index.rebuild, tools, self._registry_generation)
+                self._embedder, self.index = embedder, index
+                self.search_mode, self.search_detail = "semantic", embedder.name
+        except Exception as exc:
+            self._model_failed(exc)
+            return
         took = time.perf_counter() - started
         log.info("search: %s is ready (%.0fs); search is semantic now", search.model, took)
         self.audit.try_write("search.model_ready", model=search.model, took_s=round(took, 1))
 
+    def _model_failed(self, exc: Exception) -> None:
+        """Search stays on keywords. (An error escaping this task would end the gateway.)"""
+        self.search_detail = "the model could not be loaded; keyword search"
+        log.error("search: the model could not be loaded; matching keywords", exc_info=exc)
+        self.audit.try_write(
+            "search.model_unavailable", model=self.config.search.model, error=type(exc).__name__
+        )
+
     def _on_policy_reload(self, ok: bool, message: str) -> None:
+        self._policy_reload_failed = not ok
         self.audit.try_write("policy.reload", ok=ok, message=message, version=self.policy.version)
 
     async def _reindex_on_change(self) -> None:
@@ -534,83 +669,90 @@ class Gateway:
         cid = uuid.uuid4().hex[:16]
         token = correlation_id.set(cid)
         try:
-            search = self.config.search
-            query = clean_text(query)[: self.config.limits.max_query_chars]
-            limit = max(1, min(limit or search.default_limit, search.max_limit))
-            await self.refresh()
-            engine = self.policy.engine
-            # Search never offers a tool the policy denies whatever its arguments
-            # (no rule, a deny rule, or a rule needing an argument the tool's schema
-            # cannot carry). dry-run rehearses enforce, so it hides the same tools.
-            # audit-only is the one exception, by design: the policy is not enforced
-            # there and every call goes through, and hiding tools would keep them
-            # out of the log that `policy suggest` drafts a policy from.
-            enforcing = self.config.policy.mode != "audit-only"
-            raw_schemas = self._raw_schemas
-
-            def usable(tool: DownstreamTool) -> bool:
-                if not enforcing:
-                    return True
-                name = tool.qualified_name
-                return engine.static_denial(name, raw_schemas.get(name)) is None
-
-            assert self.index is not None  # noqa: S101
-            index = self.index
-            result = await anyio.to_thread.run_sync(lambda: index.search(query, limit, keep=usable))
-            tools = []
-            for hit in result.hits:
-                name = hit.tool.qualified_name
-                rule = engine.rule_for(name)
-                annotations = hit.tool.tool.annotations
-                tools.append(
-                    FoundTool(
-                        name=name,
-                        description=hit.tool.tool.description or "",
-                        input_schema=hit.tool.tool.input_schema,
-                        policy="require_approval"
-                        if enforcing and rule is not None and rule.decision == "require_approval"
-                        else "allow",
-                        score=round(hit.score, 4),
-                        read_only_hint=annotations.read_only_hint if annotations else None,
-                        warning=self._warnings.get(name),
-                    )
-                )
-            if tools:
-                message = f"{len(tools)} matching tool(s). Call call_tool with the exact name."
-                if self.search_mode == "keyword":
-                    message += (
-                        " (Keyword search for now: if the tool you need is missing, try the "
-                        "words its name would use.)"
-                    )
-            elif not self.config.servers:
-                message = (
-                    "No tools are configured yet. The user can add MCP servers by running "
-                    "`veto-mcp init` in a terminal."
-                )
-            elif not self._visible:
-                message = "No tools are available right now (no downstream server is connected)."
-            elif self.search_mode == "keyword":
-                message = (
-                    "No tool matched. Search is matching keywords for now (the semantic model "
-                    "is not loaded yet): use words that would appear in a tool's name or "
-                    "description, like 'file', 'query' or 'weather'."
-                )
-            else:
-                message = (
-                    "No tool matched this request well enough. Rephrase it, or ask the user; "
-                    "the tool you need may not exist or may not be allowed."
-                )
-            self.metrics.record_search()
-            self.audit.try_write(
-                "search",
-                correlation_id=cid,
-                arguments={"query": query, "limit": limit},
-                results=[t.name for t in tools],
-                took_ms=round(result.took_ms, 2),
-            )
-            return SearchToolsResult(tools=tools, message=message)
+            with self.telemetry.span(
+                "veto.search_tools", {"veto.correlation_id": cid}, server=True
+            ):
+                return await self._search_tools(cid, query, limit)
         finally:
             correlation_id.reset(token)
+
+    async def _search_tools(self, cid: str, query: str, limit: int | None) -> SearchToolsResult:
+        search = self.config.search
+        query = clean_text(query)[: self.config.limits.max_query_chars]
+        limit = max(1, min(limit or search.default_limit, search.max_limit))
+        await self.refresh()
+        engine = self.policy.engine
+        # Search never offers a tool the policy denies whatever its arguments
+        # (no rule, a deny rule, or a rule needing an argument the tool's schema
+        # cannot carry). dry-run rehearses enforce, so it hides the same tools.
+        # audit-only is the one exception, by design: the policy is not enforced
+        # there and every call goes through, and hiding tools would keep them
+        # out of the log that `policy suggest` drafts a policy from.
+        enforcing = self.config.policy.mode != "audit-only"
+        raw_schemas = self._raw_schemas
+
+        def usable(tool: DownstreamTool) -> bool:
+            if not enforcing:
+                return True
+            name = tool.qualified_name
+            return engine.static_denial(name, raw_schemas.get(name)) is None
+
+        assert self.index is not None  # noqa: S101
+        index = self.index
+        result = await anyio.to_thread.run_sync(lambda: index.search(query, limit, keep=usable))
+        tools = []
+        for hit in result.hits:
+            name = hit.tool.qualified_name
+            rule = engine.rule_for(name)
+            annotations = hit.tool.tool.annotations
+            tools.append(
+                FoundTool(
+                    name=name,
+                    description=hit.tool.tool.description or "",
+                    input_schema=hit.tool.tool.input_schema,
+                    policy="require_approval"
+                    if enforcing and rule is not None and rule.decision == "require_approval"
+                    else "allow",
+                    score=round(hit.score, 4),
+                    read_only_hint=annotations.read_only_hint if annotations else None,
+                    warning=self._warnings.get(name),
+                )
+            )
+        if tools:
+            message = f"{len(tools)} matching tool(s). Call call_tool with the exact name."
+            if self.search_mode == "keyword":
+                message += (
+                    " (Keyword search for now: if the tool you need is missing, try the "
+                    "words its name would use.)"
+                )
+        elif not self.config.servers:
+            message = (
+                "No tools are configured yet. The user can add MCP servers by running "
+                "`veto-mcp init` in a terminal."
+            )
+        elif not self._visible:
+            message = "No tools are available right now (no downstream server is connected)."
+        elif self.search_mode == "keyword":
+            message = (
+                "No tool matched. Search is matching keywords for now (the semantic model "
+                "is not loaded yet): use words that would appear in a tool's name or "
+                "description, like 'file', 'query' or 'weather'."
+            )
+        else:
+            message = (
+                "No tool matched this request well enough. Rephrase it, or ask the user; "
+                "the tool you need may not exist or may not be allowed."
+            )
+        self.metrics.record_search()
+        self.telemetry.record_search(self.search_mode, result.took_ms, len(tools))
+        self.audit.try_write(
+            "search",
+            correlation_id=cid,
+            arguments={"query": query, "limit": limit},
+            results=[t.name for t in tools],
+            took_ms=round(result.took_ms, 2),
+        )
+        return SearchToolsResult(tools=tools, message=message)
 
     # -- call_tool ---------------------------------------------------------- #
     async def call_tool(
@@ -624,32 +766,65 @@ class Gateway:
         cid = uuid.uuid4().hex[:16]
         token = correlation_id.set(cid)
         started = time.perf_counter()
+        shown = tool if isinstance(cast("object", tool), str) else repr(tool)
         record: dict[str, Any] = {
             "correlation_id": cid,
             "session": ctx.session,
-            "tool": tool if isinstance(cast("object", tool), str) else repr(tool),
+            "tool": shown,
             "decision": "deny",
             "status": "internal_error",
         }
+        self._inflight += 1
+        if self._inflight == 1:
+            self._idle = anyio.Event()
+        attrs = {"veto.correlation_id": cid, "veto.tool": clean_text(shown, MAX_TOOL_NAME)}
         try:
-            result = await self._pipeline(tool, arguments, ctx, cid, record)
-        except _Denied as denied:
-            record["status"] = denied.status
-            record["error"] = denied.message
-            result = _error_result(denied.message, cid)
-        except Exception as exc:  # cancellation is a BaseException and still propagates
-            log.exception("call_tool failed unexpectedly; denying")
-            record["status"] = "internal_error"
-            record["error"] = f"{type(exc).__name__}"
-            result = _error_result("mcp-gateway: internal error; the call was not completed", cid)
+            with self.telemetry.span("veto.call_tool", attrs, server=True) as span:
+                ids = current_trace_ids() if self.telemetry.enabled else None
+                if ids is not None:
+                    record["trace_id"] = ids[0]
+                try:
+                    if self.draining:
+                        raise _Denied(
+                            "shutting_down",
+                            "Not run: the gateway is shutting down. Try again in a moment.",
+                        )
+                    result = await self._pipeline(tool, arguments, ctx, cid, record)
+                except _Denied as denied:
+                    record["status"] = denied.status
+                    record["error"] = denied.message
+                    result = _error_result(denied.message, cid, denied.status)
+                except anyio.get_cancelled_exc_class():
+                    # Stopped mid-call (shutdown after the grace period): still audited.
+                    record["status"] = "cancelled"
+                    self._finish_call(record, started, span)
+                    raise
+                except Exception as exc:
+                    log.exception("call_tool failed unexpectedly; denying")
+                    record["status"] = "internal_error"
+                    record["error"] = f"{type(exc).__name__}"
+                    result = _error_result(
+                        "mcp-gateway: internal error; the call was not completed",
+                        cid,
+                        "internal_error",
+                    )
+                self._finish_call(record, started, span)
         finally:
             correlation_id.reset(token)
+            self._inflight -= 1
+            if self._inflight == 0:
+                self._idle.set()
+        return result
+
+    def _finish_call(self, record: dict[str, Any], started: float, span: Any) -> None:
         duration = (time.perf_counter() - started) * 1000
         record["duration_ms"] = round(duration, 2)
-        self.metrics.record_call(record["decision"], record["status"], record.get("rule"), duration)
+        self.metrics.record_call(
+            record["decision"], record["status"], record.get("rule"), duration, record.get("server")
+        )
+        self.telemetry.record_call(record, span)
         if not self.audit.try_write("call", **record):
-            log.error("audit: the call above (%s) could not be logged", cid)
-        return result
+            log.error("audit: the call above (%s) could not be logged", record["correlation_id"])
 
     async def _pipeline(
         self,
@@ -685,7 +860,8 @@ class Gateway:
                 f"Unknown tool {tool!r}. Call search_tools to find the exact tool name.",
             )
 
-        arguments = self._validate(entry, arguments)
+        record["server"] = entry.server
+        arguments = await self._validated(entry, arguments)
         record["arguments"] = arguments
 
         # The second round of an approval was counted against the rate limit in its
@@ -720,16 +896,22 @@ class Gateway:
             record.update(mode=mode, enforced=False)
             if mode == "dry-run":
                 record["status"] = "dry_run"
-                return _error_result(self._dry_run_text(tool, decision), cid)
+                return _error_result(self._dry_run_text(tool, decision), cid, "dry_run")
             return await self._forward_logged(tool, arguments, decision, cid, record)
 
         if decision.denied:
             raise _Denied("denied", self._denial_text(tool, decision))
 
         if needs_answer:
-            outcome = await self._approve(
-                tool=tool, arguments=arguments, decision=decision, ctx=ctx, cid=cid, record=record
-            )
+            with self.telemetry.span("veto.approval", {"veto.rule": decision.rule}):
+                outcome = await self._approve(
+                    tool=tool,
+                    arguments=arguments,
+                    decision=decision,
+                    ctx=ctx,
+                    cid=cid,
+                    record=record,
+                )
             if isinstance(outcome, mcp_types.InputRequiredResult):
                 record["status"] = "approval_pending"
                 return outcome
@@ -763,6 +945,22 @@ class Gateway:
             f"({outcome.detail}). Do not retry unless the user asks you to."
         )
 
+    async def _recheck(self, tool: str, approval_id: str) -> bool:
+        """Fetch ``tool``'s server's tool list now and refresh the registry.
+
+        False (deny) when the server cannot be asked: an approved call does not
+        run on a definition the gateway could not confirm.
+        """
+        try:
+            server_name, _ = split_qualified(tool)
+            await self.manager.server(server_name).recheck_tools()
+        except DownstreamError as exc:
+            log.warning("approval %s: cannot re-check %s (%s); denying", approval_id, tool, exc)
+            await self.refresh()
+            return False
+        await self.refresh()
+        return tool not in self.changed_tools
+
     async def _still_approvable(
         self, tool: str, arguments: Mapping[str, Any], req: ApprovalRequest, session: str
     ) -> bool:
@@ -773,9 +971,12 @@ class Gateway:
         pull). So the registry is refreshed and the policy re-evaluated (without
         counting the call against the rate limit a second time): the approval stands
         only if the tool still has the definition the person was shown and the
-        policy still lets the call through, with or without approval.
+        policy still lets the call through, with or without approval. The tool list
+        is fetched from the server again first: a change it did not announce would
+        otherwise only show at the next health probe.
         """
-        await self.refresh()
+        if not await self._recheck(tool, req.id):
+            return False
         if tool not in self._visible or self._pins.get(tool) != req.definition:
             log.warning("approval %s: %s changed while waiting; denying", req.id, tool)
             return False
@@ -810,7 +1011,10 @@ class Gateway:
             self.config.results,
             self.config.limits.max_result_bytes,
         )
-        result, blocked = process_result(raw, policy, self._result_redactor, tool, record)
+        # In a worker thread: redacting and scanning a large result takes a while.
+        result, blocked = await anyio.to_thread.run_sync(
+            process_result, raw, policy, self._result_redactor, tool, record
+        )
         if blocked:
             record["status"] = "result_blocked"
         else:
@@ -835,6 +1039,17 @@ class Gateway:
             raise _Denied("invalid_arguments", "`arguments` must be an object.")
         return dict(raw)
 
+    async def _validated(self, entry: DownstreamTool, arguments: dict[str, Any]) -> dict[str, Any]:
+        """:meth:`_validate` in a worker thread: the schema is the server's own, and
+        checking it may take up to ``CHECK_SECONDS``, which other calls must not wait for."""
+        try:
+            return await anyio.to_thread.run_sync(self._validate, entry, arguments)
+        except SchemaCheckError as exc:
+            raise _Denied(
+                "invalid_arguments",
+                f"Denied: {entry.qualified_name} {exc}, so its arguments cannot be checked.",
+            ) from None
+
     def _validate(self, entry: DownstreamTool, arguments: dict[str, Any]) -> dict[str, Any]:
         """Validate against the downstream inputSchema, then fill in schema defaults.
 
@@ -847,18 +1062,11 @@ class Gateway:
         key = self._pins.get(name) or definition_fingerprint(entry.tool)
         validator = self._validators.get(key)
         if validator is None:
-            try:
-                cls = jsonschema.validators.validator_for(schema)
-                cls.check_schema(schema)
-                validator = cls(schema)
-            except jsonschema.SchemaError:
-                raise _Denied(
-                    "invalid_arguments",
-                    f"Denied: {entry.qualified_name} has an invalid input schema, so its "
-                    "arguments cannot be checked.",
-                ) from None
+            validator = compile_schema(schema)
+            if len(self._validators) >= MAX_VALIDATORS:
+                self._validators.clear()
             self._validators[key] = validator
-        errors = sorted(validator.iter_errors(arguments), key=lambda e: list(e.absolute_path))
+        errors = check_arguments(validator, arguments)
         if errors:
             problems = []
             for err in errors[:5]:
@@ -913,10 +1121,15 @@ class Gateway:
         approval = self.config.approval
         definition = self._pins.get(tool)
         if ctx.request_state is not None:
-            # The retry of a multi-round approval. This round has already refreshed
-            # the registry and re-evaluated the policy (which still asks for
-            # approval, or we would not be here); `resume` checks that the tool's
-            # definition is the one the person was shown.
+            # The retry of a multi-round approval. This round has already
+            # re-evaluated the policy (which still asks for approval, or we would
+            # not be here). The tool list is fetched again (a change the server did
+            # not announce is not in the registry yet), and `resume` checks that the
+            # tool's definition is the one the person was shown: a changed or
+            # unconfirmable tool gets a definition no request holds (not None, which
+            # a request without a pin would match), so the state is consumed as stale.
+            if not await self._recheck(tool, "resume"):
+                definition = "<changed or unconfirmed>"
             resumed, _ = self.elicitations.resume(
                 ctx.request_state,
                 ctx.input_responses,
@@ -981,7 +1194,8 @@ class Gateway:
 
     async def _forward(self, tool: str, arguments: dict[str, Any]) -> mcp_types.CallToolResult:
         try:
-            return await self.manager.call_tool(tool, arguments)
+            with self.telemetry.span("veto.downstream.call", {"veto.tool": tool}):
+                return await self.manager.call_tool(tool, arguments)
         except ToolNotFoundError:
             raise _Denied("not_found", f"{tool} is no longer available downstream.") from None
         except ServerUnavailableError as exc:
@@ -996,21 +1210,42 @@ class Gateway:
             raise _Denied(
                 "downstream_error", f"The downstream call failed: {_downstream_text(exc)}"
             ) from None
+        except Exception as exc:
+            # The request may be out already, so "not completed" would invite a retry.
+            log.exception("%s: the call failed unexpectedly", tool)
+            raise _Denied(
+                "internal_error",
+                f"mcp-gateway: internal error ({type(exc).__name__}) while waiting for {tool}; "
+                "the call may or may not have run",
+            ) from None
 
     # -- status ------------------------------------------------------------- #
     def status(self) -> dict[str, Any]:
-        return {
-            "version": __version__,
-            "servers": [
+        state, reasons = self.health()
+        servers = []
+        for s in self.manager.status():
+            retry_in = s.retry_in()
+            servers.append(
                 {
                     "name": s.name,
                     "state": s.state,
                     "tools": s.tool_count,
                     "restarts": s.restarts,
+                    "failures": s.failures,
+                    "max_attempts": s.max_attempts,
+                    "retry_in_seconds": round(retry_in, 2) if retry_in is not None else None,
+                    "state_since": _iso(s.state_since),
                     "last_error": clean_text(s.last_error, 500) if s.last_error else None,
+                    "last_error_at": _iso(s.last_error_at),
                 }
-                for s in self.manager.status()
-            ],
+            )
+        return {
+            "version": __version__,
+            "run_id": RUN_ID,
+            "health": {"state": state, "reasons": reasons},
+            "servers": servers,
+            "audit_writable": self.audit.healthy,
+            "inflight_calls": self._inflight,
             "visible_tools": len(self._visible),
             "search": {"mode": self.search_mode, "detail": self.search_detail},
             "blocked_changed_tools": sorted(self.changed_tools),
@@ -1157,8 +1392,16 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
-def http_app(server: MCPServer, serve: ServeSettings) -> ASGIApp:
+def _iso(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
+
+
+def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = None) -> ASGIApp:
+    """The MCP app behind the bearer token; with ``gateway``, also the ops endpoints."""
     from mcp_gateway.config import _is_loopback  # noqa: PLC0415
+    from mcp_gateway.ops import OpsEndpoints  # noqa: PLC0415
 
     assert serve.auth_token is not None  # noqa: S101 - enforced by the config schema
     local = _is_loopback(serve.host)
@@ -1169,29 +1412,111 @@ def http_app(server: MCPServer, serve: ServeSettings) -> ASGIApp:
         allowed_origins=[f"http://{h}" for h in hosts] if local else [],
     )
     app = server.streamable_http_app(transport_security=security, host=serve.host)
-    return BearerAuth(app, serve.auth_token.get_secret_value())
+    token = serve.auth_token.get_secret_value()
+    authed: ASGIApp = BearerAuth(app, token)
+    if gateway is None:
+        return authed
+    prom = gateway.config.telemetry.prometheus
+    return OpsEndpoints(
+        authed,
+        status=gateway.status,
+        metrics=gateway.metrics,
+        token=token,
+        prometheus=prom.enabled,
+        metrics_need_auth=prom.require_auth,
+        allowed_hosts=hosts if local else None,
+    )
 
 
-async def run(loaded: LoadedConfig) -> None:
-    """Run the gateway until the client disconnects (stdio) or it is stopped (HTTP)."""
-    async with Gateway(loaded) as gateway:
+class _Uvicorn(uvicorn.Server):
+    """uvicorn without its own signal handlers (see :mod:`mcp_gateway.shutdown`)."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+def _require_free_port(host: str, port: int) -> None:
+    """Raise ``OSError`` with a readable message if ``host:port`` cannot be bound."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family) as probe:
+        if sys.platform != "win32":
+            # As uvicorn binds: a port in TIME_WAIT is free. (On Windows the same
+            # option would let the probe share a port that is really taken.)
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host.strip("[]"), port))
+        except OSError as exc:
+            raise OSError(
+                f"cannot listen on {host}:{port}: the address is in use or not available "
+                f"({exc.strerror or exc}). Stop the other program (another gateway?) or "
+                "change serve.port in gateway.yaml"
+            ) from None
+
+
+async def run(
+    loaded: LoadedConfig, *, shutdown: Shutdown | None = None, **gateway_options: Any
+) -> None:
+    """Serve until the client disconnects (stdio) or a stop is requested (a signal).
+
+    ``shutdown`` and ``gateway_options`` (passed to :class:`Gateway`) are for tests.
+    """
+    stop = shutdown or Shutdown()
+    serve = loaded.gateway.serve
+    if serve.transport != "stdio":
+        # Before anything is started: uvicorn reports a busy port by exiting from
+        # inside the task group, which surfaces as nested exception groups.
+        _require_free_port(serve.host, serve.port)
+    async with Gateway(loaded, **gateway_options) as gateway, stop:
         server = gateway.build_server()
-        serve = loaded.gateway.serve
         log.info(
-            "veto-mcp %s: serving %d tools over %s",
+            "veto-mcp %s: serving %d tools over %s (run id %s)",
             __version__,
             len(gateway.visible_tools()),
             serve.transport,
+            RUN_ID,
         )
-        if serve.transport == "stdio":
-            await server.run_stdio_async()
-            return
-        config = uvicorn.Config(
-            http_app(server, serve),
-            host=serve.host,
-            port=serve.port,
-            log_config=None,
-            access_log=False,
-        )
-        log.info("veto-mcp: listening on http://%s:%d/mcp", serve.host, serve.port)
-        await uvicorn.Server(config).serve()
+        http: _Uvicorn | None = None
+        http_done = anyio.Event()
+        async with anyio.create_task_group() as tg:
+            if serve.transport == "stdio":
+
+                async def serve_stdio() -> None:
+                    await server.run_stdio_async()
+                    stop.request("client disconnected")
+
+                tg.start_soon(serve_stdio)
+            else:
+                http = _Uvicorn(
+                    uvicorn.Config(
+                        http_app(server, serve, gateway),
+                        host=serve.host,
+                        port=serve.port,
+                        log_config=None,
+                        access_log=False,
+                        timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
+                    )
+                )
+                log.info("veto-mcp: listening on http://%s:%d/mcp", serve.host, serve.port)
+
+                async def serve_http(server_: _Uvicorn) -> None:
+                    try:
+                        await server_.serve()
+                    finally:
+                        http_done.set()
+                    stop.request("HTTP server stopped")
+
+                tg.start_soon(serve_http, http)
+            await stop.requested.wait()
+            gateway.stop_reason = stop.reason
+            log.info("veto-mcp: stopping (%s)", stop.reason)
+            if stop.reason != "client disconnected":
+                await gateway.drain(serve.shutdown_grace_seconds, stop.forced)
+            if http is not None and not http_done.is_set():
+                http.should_exit = True
+                http.force_exit = stop.forced.is_set()
+                # Wait for serve() to return, not for a flag: uvicorn sets `started`
+                # once and never clears it, so polling it always ran out this limit.
+                with anyio.move_on_after(serve.shutdown_grace_seconds + 5):
+                    await http_done.wait()
+            tg.cancel_scope.cancel()

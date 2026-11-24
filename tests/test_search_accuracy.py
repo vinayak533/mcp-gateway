@@ -48,3 +48,20 @@ def test_search_accuracy_meets_target(real_embedder: Embedder) -> None:
         (index.search(text, 1).best_score or -1.0) < min_score for text in data.negatives
     )
     assert rejected / len(data.negatives) >= NEGATIVES_REJECTED_FLOOR
+
+
+SCALE_TOOLS = 200
+SCALE_TOP3_FLOOR = 0.75  # measured 82.2% (docs/search-eval.md); falls further at 1000
+
+
+def test_search_accuracy_holds_up_in_a_crowded_catalog(real_embedder: Embedder) -> None:
+    """The same queries among 200 tools (the eval's 35 plus synthetic SaaS tools)."""
+    data = load_eval_set(size=SCALE_TOOLS)
+    assert len(data.tools) == SCALE_TOOLS
+    index = ToolIndex(real_embedder, min_score=-1.0)
+    index.rebuild(data.tools)
+    top3 = sum(
+        q.expect in [h.tool.qualified_name for h in index.search(q.text, 3).hits]
+        for q in data.queries
+    )
+    assert top3 / len(data.queries) >= SCALE_TOP3_FLOOR

@@ -439,6 +439,18 @@ def test_install_into_a_missing_file_and_undo_removes_it(
 def test_launcher_for_throwaway_environments(tmp_path: Path) -> None:
     uvx = "/home/u/.cache/uv/archive-v0/abc/bin/python"
     assert clients.gateway_command(executable=uvx, prefix=tmp_path) == ("uvx", ["veto-mcp"])
+    # A uv cache anywhere (UV_CACHE_DIR): found by its layout, not by a "uv" folder name.
+    # Found by the end-to-end audit, where init wrote the cache's temporary interpreter.
+    cache = tmp_path / "build-cache"
+    env = cache / "archive-v0" / "nm4L5_8ynHkelgTw"
+    (env / "Scripts").mkdir(parents=True)
+    (cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    exe = str(env / "Scripts" / "python.exe")
+    assert clients.gateway_command(executable=exe, prefix=env) == ("uvx", ["veto-mcp"])
+    # A folder that only happens to be called archive-v0 is not a uv cache.
+    odd = tmp_path / "projects" / "archive-v0" / "app"
+    odd.mkdir(parents=True)
+    assert clients.gateway_command(executable=str(odd / "python"), prefix=odd)[0] != "uvx"
     # pipx run: a venv with pipx metadata directly in <PIPX_HOME>/.cache, wherever that is.
     run = tmp_path / "anywhere" / ".cache" / "c2c5dd78"
     run.mkdir(parents=True)

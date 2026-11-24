@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -369,6 +370,55 @@ def _claude_code_denies_bash(cwd: Path, env: Mapping[str, str]) -> bool:
     return False
 
 
+def _dead_launch(entry: Mapping[str, Any]) -> str | None:
+    """Why a client's gateway entry cannot start the gateway, or ``None`` if it can.
+
+    The entry is what the client really runs. A venv that was deleted or a
+    Python that was upgraded leaves the client with no gateway at all (and the
+    agent with whatever else it can reach), while everything else looks fine.
+    """
+    command: Any = entry.get("command")
+    args: Any = entry.get("args")
+    if isinstance(command, dict):  # older Zed format
+        command, args = command.get("path"), command.get("args")
+    if not isinstance(command, str) or not command.strip():
+        return "the entry that starts the gateway has no command"
+    if any(sep in command for sep in ("/", "\\")):
+        if not Path(command).is_file():
+            return f"the client starts the gateway with {command}, which does not exist"
+    elif shutil.which(command) is None:
+        return (
+            f"the client starts the gateway with `{command}`, which is not on this PATH "
+            "(a client started from a desktop icon may see an even shorter PATH)"
+        )
+    words = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+    for i, word in enumerate(words):
+        named: str | None = None
+        if word in ("--config", "--gateway-config") and i + 1 < len(words):
+            named = words[i + 1]
+        elif word.startswith(("--config=", "--gateway-config=")):
+            named = word.split("=", 1)[1]
+        if named is not None and not Path(named).is_file():
+            return f"the client starts the gateway with --config {named}, which does not exist"
+    return None
+
+
+def _launch_checks(config: clients.ConfigFile, entries: Sequence[Mapping[str, Any]]) -> list[Check]:
+    return [
+        Check(
+            f"launch:{config.client.id}:{config.scope}",
+            f"Launch from {config.label}",
+            "fail",
+            broken,
+            details=[str(config.path)],
+            fix=f"`veto-mcp install --client {config.client.id}` writes a working entry "
+            "(run it with the veto-mcp you want the client to use)",
+        )
+        for broken in map(_dead_launch, entries)
+        if broken is not None
+    ]
+
+
 def check_bypass(
     loaded: LoadedConfig | None, cwd: Path | None, env: Mapping[str, str]
 ) -> list[Check]:
@@ -384,6 +434,7 @@ def check_bypass(
             continue
         if mine:
             using.append(config)
+            out.extend(_launch_checks(config, [servers[name] for name in mine]))
         if others:
             out.append(
                 Check(
@@ -481,10 +532,11 @@ def _config_clients_use(
     if len(used) == 1:
         path = next(iter(used))
         if path is not None:
-            names = ", ".join(sorted({c.label for c in used[path]}))
+            labels = sorted({c.label for c in used[path]})
+            verb = "starts" if len(labels) == 1 else "start"
             return (
                 settings.model_copy(update={"config": path}),
-                f"checking the file that {names} start the gateway with",
+                f"checking the file that {', '.join(labels)} {verb} the gateway with",
             )
     if len(used) > 1:
         listed = "; ".join(
@@ -545,9 +597,12 @@ def render(checks: Sequence[Check], out: TextIO) -> None:
 
 
 def as_json(checks: Sequence[Check]) -> dict[str, Any]:
+    counts = {s: sum(1 for c in checks if c.status == s) for s in ("ok", "warn", "fail", "skip")}
     return {
+        "schema": 1,
         "version": __version__,
         "ok": not any(c.status == "fail" for c in checks),
+        "counts": counts,
         "checks": [asdict(c) for c in checks],
     }
 

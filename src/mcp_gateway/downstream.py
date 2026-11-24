@@ -18,6 +18,11 @@ server; each runs a supervisor task that:
 5. on loss, drops the server's tools and restarts it with exponential backoff
    (``restart`` policy), giving up after ``max_attempts`` consecutive failures.
 
+Every state change (``starting``, ``ready``, ``backoff``, ``failed``,
+``stopped``) is reported to ``on_state_change`` with the reason, so the
+gateway can audit it and show it: :class:`ServerStatus` says how many attempts
+failed in a row and, in ``backoff``, when the next one starts.
+
 Tools are exposed as ``<server>.<tool>``. Server names cannot contain dots, so
 splitting on the first dot is unambiguous even when a tool name has dots.
 """
@@ -59,6 +64,8 @@ HTTP_STREAM_READ_TIMEOUT = 300.0
 ServerConfig = StdioServerConfig | HttpServerConfig
 ServerState = Literal["starting", "ready", "backoff", "failed", "stopped"]
 ToolsChangedCallback = Callable[[], None]
+StateChangedCallback = Callable[["ServerStatus", "str | None"], None]
+"""Called with the new status and the reason (the error, for backoff and failed)."""
 
 
 # --------------------------------------------------------------------------- #
@@ -115,6 +122,20 @@ class ServerStatus:
     restarts: int
     last_error: str | None
     protocol_version: str | None
+    failures: int = 0
+    """Connection attempts that failed in a row (0 once a connection is up)."""
+    max_attempts: int = 0
+    """How many failures in a row are retried before the server is given up (``failed``)."""
+    retry_at: float | None = None
+    """In ``backoff``: when the next attempt starts (seconds since the epoch)."""
+    state_since: float | None = None
+    """When the server entered its current state (seconds since the epoch)."""
+    last_error_at: float | None = None
+
+    def retry_in(self, now: float | None = None) -> float | None:
+        if self.retry_at is None:
+            return None
+        return max(0.0, self.retry_at - (time.time() if now is None else now))
 
 
 def qualify(server: str, tool: str) -> str:
@@ -225,6 +246,21 @@ def _describe_exc(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+def _pass_results_through(client: Client) -> None:
+    """Turn off the SDK's check of results against the server's own output schema.
+
+    It raises after the tool has run, so a server whose result does not match its schema
+    (a common bug) would look like a call that failed; and it matches the server's
+    patterns with ``re`` on the server's text, on the event loop, without a time limit.
+    The schema says nothing about safety: the result is cleaned and scanned either way.
+    """
+
+    async def unchecked(_name: str, _result: mcp_types.CallToolResult) -> None:
+        return None
+
+    client.session.validate_tool_result = unchecked  # type: ignore[method-assign, assignment]
+
+
 class _ConnectionLostError(Exception):
     """Internal: the open session died (EOF, failed probe, lost subscription, ...)."""
 
@@ -235,9 +271,19 @@ class _ConnectionLostError(Exception):
 class DownstreamServer:
     """A single downstream server: one long-lived session, supervised and restarted."""
 
-    def __init__(self, config: ServerConfig, on_tools_changed: ToolsChangedCallback) -> None:
+    def __init__(
+        self,
+        config: ServerConfig,
+        on_tools_changed: ToolsChangedCallback,
+        on_state_change: StateChangedCallback | None = None,
+    ) -> None:
         self.config = config
         self._on_tools_changed = on_tools_changed
+        self._on_state_change = on_state_change
+        self._failures = 0
+        self._retry_at: float | None = None
+        self._state_since = time.time()
+        self._last_error_at: float | None = None
         self._client: Client | None = None
         self._tools: dict[str, mcp_types.Tool] = {}
         self._state: ServerState = "stopped"
@@ -267,6 +313,25 @@ class DownstreamServer:
     def has_tool(self, tool: str) -> bool:
         return tool in self._tools
 
+    async def recheck_tools(self) -> None:
+        """Ask the server for its tools now, instead of waiting for the next probe.
+
+        For a decision that must not rest on a stale list (an approved call about
+        to run): a server may change a tool and announce nothing, and on 2026-07-28
+        one without ``subscriptions/listen`` cannot announce it at all. Raises
+        :class:`ServerUnavailableError` when there is no live connection.
+        """
+        client = self._client
+        if client is None or self._state != "ready":
+            raise ServerUnavailableError(f"{self.name} is {self._state}")
+        try:
+            tools = await self._fetch_tools(client)
+        except Exception as exc:
+            raise ServerUnavailableError(
+                f"{self.name}: tools/list failed ({_describe_exc(exc)})"
+            ) from exc
+        self._replace_tools(tools)
+
     def status(self) -> ServerStatus:
         return ServerStatus(
             name=self.name,
@@ -275,6 +340,11 @@ class DownstreamServer:
             restarts=self._restarts,
             last_error=self._last_error,
             protocol_version=self._protocol,
+            failures=self._failures,
+            max_attempts=self.config.restart.max_attempts,
+            retry_at=self._retry_at if self._state == "backoff" else None,
+            state_since=self._state_since,
+            last_error_at=self._last_error_at,
         )
 
     async def wait_for_state(self, *states: ServerState) -> ServerState:
@@ -346,10 +416,11 @@ class DownstreamServer:
                 if self._stop.is_set():
                     break
 
-                self._last_error = reason
+                self._last_error, self._last_error_at = reason, time.time()
                 if time.monotonic() - started >= policy.reset_after_seconds:
                     attempt = 0
                 attempt += 1
+                self._failures = attempt
                 if attempt > policy.max_attempts:
                     log.error(
                         "%s: %s; giving up after %d consecutive failure(s)",
@@ -357,7 +428,7 @@ class DownstreamServer:
                         reason,
                         attempt,
                     )
-                    self._set_state("failed")
+                    self._set_state("failed", reason)
                     return
                 delay = policy.backoff(attempt)
                 log.warning(
@@ -368,9 +439,11 @@ class DownstreamServer:
                     attempt,
                     policy.max_attempts,
                 )
-                self._set_state("backoff")
+                self._retry_at = time.time() + delay
+                self._set_state("backoff", reason)
                 with anyio.move_on_after(delay):
                     await self._stop.wait()
+                self._retry_at = None
                 if not self._stop.is_set():
                     self._restarts += 1
         finally:
@@ -411,12 +484,14 @@ class DownstreamServer:
             scope.deadline = anyio.current_time() + cfg.timeouts.connect_seconds
             async with AsyncExitStack() as stack:
                 await stack.enter_async_context(client)
+                _pass_results_through(client)
                 tools = await self._fetch_tools(client)
                 scope.deadline = math.inf
 
                 self._client, self._tools = client, tools
                 self._protocol = client.protocol_version
                 self._last_error = None
+                self._failures = 0
                 log.info(
                     "%s: connected (%s, protocol %s, %d tools)",
                     self.name,
@@ -536,12 +611,18 @@ class DownstreamServer:
         except Exception:
             log.exception("%s: tools-changed callback failed", self.name)
 
-    def _set_state(self, state: ServerState) -> None:
+    def _set_state(self, state: ServerState, reason: str | None = None) -> None:
         if state != self._state:
             log.debug("%s: %s -> %s", self.name, self._state, state)
             self._state = state
+            self._state_since = time.time()
             self._state_changed.set()
             self._state_changed = anyio.Event()
+            if self._on_state_change is not None:
+                try:
+                    self._on_state_change(self.status(), reason)
+                except Exception:
+                    log.exception("%s: state-change callback failed", self.name)
 
 
 # --------------------------------------------------------------------------- #
@@ -561,11 +642,16 @@ class DownstreamManager:
     """
 
     def __init__(
-        self, config: GatewayConfig, *, on_tools_changed: ToolsChangedCallback | None = None
+        self,
+        config: GatewayConfig,
+        *,
+        on_tools_changed: ToolsChangedCallback | None = None,
+        on_state_change: StateChangedCallback | None = None,
     ) -> None:
         self._callback = on_tools_changed
         self._servers: dict[str, DownstreamServer] = {
-            s.name: DownstreamServer(s, self._tools_changed) for s in config.enabled_servers
+            s.name: DownstreamServer(s, self._tools_changed, on_state_change)
+            for s in config.enabled_servers
         }
         self._stack: AsyncExitStack | None = None
         self._tg: anyio.abc.TaskGroup | None = None

@@ -1,10 +1,17 @@
-"""Evaluate semantic tool search on evals/tool_search.yaml.
+"""Evaluate tool search on evals/tool_search.yaml.
 
-Measures top-1 / top-3 accuracy and MRR, how well ``min_score`` separates
-real requests from unrelated ones, model load time, index build time, query
-latency and process memory, for each model and query-prefix variant.
+Two studies, one report:
 
-    python evals/search_eval.py                       # both BGE models, markdown to stdout
+* **Scale.** The same queries against catalogs of 50, 200 and 1000 tools (the
+  eval's own 35 plus synthetic ones from ``evals/catalog.py``), for three ways
+  of ranking: semantic (BGE embeddings, what the gateway uses), keyword (BM25,
+  the gateway's fallback while the model loads), and a hybrid of the two by
+  reciprocal rank fusion. Top-1 / top-3 accuracy, MRR and query latency.
+* **Models.** On the 35-tool catalog, each BGE model with and without its
+  query prefix: accuracy, how well ``min_score`` separates real requests from
+  unrelated ones, model load time, index build time, latency and memory.
+
+    python evals/search_eval.py                       # markdown to stdout
     python evals/search_eval.py --out docs/search-eval.md
 
 Also imported by tests/test_search_accuracy.py (the regression test).
@@ -33,14 +40,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "examples"), str(ROOT / "src")]
 
-from mcp_gateway.config import model_cache_dir  # noqa: E402
+from catalog import synthetic_tools  # noqa: E402
+
+from mcp_gateway.config import DEFAULT_MODEL, model_cache_dir  # noqa: E402
 from mcp_gateway.downstream import DownstreamTool  # noqa: E402
-from mcp_gateway.index import FastEmbedEmbedder, ToolIndex  # noqa: E402
+from mcp_gateway.index import FastEmbedEmbedder, LexicalIndex, ToolIndex  # noqa: E402
 
 EVAL_FILE = Path(__file__).resolve().parent / "tool_search.yaml"
 from mcp_gateway.config import BGE_QUERY_INSTRUCTION as BGE_INSTRUCTION  # noqa: E402
 
 MODELS = ("BAAI/bge-small-en-v1.5", "BAAI/bge-base-en-v1.5")
+SIZES = (50, 200, 1000)
+RRF_K = 60  # the constant from Cormack et al. (2009); not tuned on this eval
 
 
 @dataclass(frozen=True)
@@ -71,10 +82,16 @@ async def _example_tools() -> list[DownstreamTool]:
     return out
 
 
-def load_eval_set(path: Path = EVAL_FILE) -> EvalSet:
+def load_eval_set(path: Path = EVAL_FILE, size: int | None = None) -> EvalSet:
+    """The eval's tools and queries; with ``size``, padded to that many tools with
+    synthetic ones (see evals/catalog.py)."""
     data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     tools = anyio.run(_example_tools)
     for d in data["distractors"]:
+        # An unquoted comma in a {...} entry silently splits the description into a
+        # new key; refuse that instead of evaluating a truncated description.
+        if set(d) != {"name", "description", "params"}:
+            raise ValueError(f"malformed distractor {d['name']}: quote values with commas")
         server, name = d["name"].split(".", 1)
         schema = {"type": "object", "properties": {p: {"type": "string"} for p in d["params"]}}
         tools.append(
@@ -87,6 +104,8 @@ def load_eval_set(path: Path = EVAL_FILE) -> EvalSet:
     unknown = sorted({q.expect for q in queries} - names)
     if unknown:
         raise ValueError(f"eval queries expect unknown tools: {unknown}")
+    if size is not None and size > len(tools):
+        tools += synthetic_tools(size - len(tools))
     return EvalSet(tools, queries, list(data["negatives"]))
 
 
@@ -203,14 +222,169 @@ def evaluate(model: str, data: EvalSet, *, prefix: bool) -> Report:
     return report
 
 
-def render(reports: list[Report], data: EvalSet) -> str:
+# --------------------------------------------------------------------------- #
+# Scale: 50 / 200 / 1000 tools, semantic vs keyword vs hybrid
+# --------------------------------------------------------------------------- #
+@dataclass
+class ScaleRow:
+    tools: int
+    mode: str
+    model: str
+    top1: float
+    top3: float
+    mrr: float
+    p50_ms: float
+    p95_ms: float
+    misses: list[tuple[str, str, list[str]]] = field(default_factory=list)
+
+
+def rrf(rankings: list[list[str]], k: int = RRF_K) -> list[str]:
+    """Reciprocal rank fusion: each list adds 1 / (k + rank) to every name it ranks."""
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, name in enumerate(ranking, 1):
+            scores[name] = scores.get(name, 0.0) + 1.0 / (k + rank)
+    return sorted(scores, key=lambda name: -scores[name])
+
+
+def _ms(started: float) -> float:
+    return (time.perf_counter() - started) * 1000
+
+
+def _row(
+    data: EvalSet,
+    rankings: list[list[str]],
+    latencies: list[float],
+    *,
+    size: int,
+    mode: str,
+    model: str,
+) -> ScaleRow:
+    ranks = [
+        r.index(q.expect) + 1 if q.expect in r else None
+        for q, r in zip(data.queries, rankings, strict=True)
+    ]
+    n = len(ranks)
+    return ScaleRow(
+        tools=size,
+        mode=mode,
+        model=model,
+        top1=sum(r == 1 for r in ranks) / n,
+        top3=sum(r is not None and r <= 3 for r in ranks) / n,  # noqa: PLR2004
+        mrr=sum(1 / r for r in ranks if r) / n,
+        p50_ms=statistics.median(latencies),
+        p95_ms=statistics.quantiles(latencies, n=20)[18],
+        misses=[
+            (q.text, q.expect, r[:3])
+            for q, r, k in zip(data.queries, rankings, ranks, strict=True)
+            if k != 1
+        ],
+    )
+
+
+def evaluate_scale(model: str, sizes: tuple[int, ...]) -> list[ScaleRow]:
+    """Every ranking mode at every catalog size, for one embedding model.
+
+    Accuracy uses the full ranking. Latency is what one search costs the
+    gateway: the top 5 for semantic and keyword; for the hybrid, the top 50 of
+    each list, fused.
+    """
+    embedder = FastEmbedEmbedder(model, model_cache_dir(), query_prefix=BGE_INSTRUCTION)
+    semantic = ToolIndex(embedder, min_score=-1.0)
+    keyword = LexicalIndex(min_score=0.0)
+    rows: list[ScaleRow] = []
+    for size in sorted(sizes):  # ascending: each rebuild embeds only the new tools
+        data = load_eval_set(size=size)
+        semantic.rebuild(data.tools)
+        keyword.rebuild(data.tools)
+        semantic.search("warm up", 1)
+        total = len(data.tools)
+        ranked: dict[str, list[list[str]]] = {"semantic": [], "keyword": [], "hybrid": []}
+        took: dict[str, list[float]] = {"semantic": [], "keyword": [], "hybrid": []}
+        for q in data.queries:
+            sem = [h.tool.qualified_name for h in semantic.search(q.text, total).hits]
+            kw = [h.tool.qualified_name for h in keyword.search(q.text, total).hits]
+            ranked["semantic"].append(sem)
+            ranked["keyword"].append(kw)
+            ranked["hybrid"].append(rrf([sem, kw]))
+
+            started = time.perf_counter()
+            semantic.search(q.text, 5)
+            took["semantic"].append(_ms(started))
+            started = time.perf_counter()
+            keyword.search(q.text, 5)
+            took["keyword"].append(_ms(started))
+            started = time.perf_counter()
+            rrf(
+                [
+                    [h.tool.qualified_name for h in semantic.search(q.text, 50).hits],
+                    [h.tool.qualified_name for h in keyword.search(q.text, 50).hits],
+                ]
+            )
+            took["hybrid"].append(_ms(started))
+        for mode in ("semantic", "keyword", "hybrid"):
+            rows.append(_row(data, ranked[mode], took[mode], size=size, mode=mode, model=model))
+    return rows
+
+
+def render_scale(rows: list[ScaleRow], default_model: str) -> list[str]:
+    sizes = sorted({r.tools for r in rows})
+    lines = [
+        "## Accuracy as the catalog grows",
+        "",
+        f"The same {len(load_eval_set().queries)} queries against catalogs padded with synthetic "
+        "tools from `evals/catalog.py`: list/get/create/update/delete/search/archive/export "
+        "tools across 45 business systems (CRM, billing, CI, Kubernetes, HR, ...), none of "
+        "which answers any eval query or negative. Each larger catalog contains the smaller "
+        "ones. *Semantic* is the gateway's search, *keyword* its BM25 fallback, *hybrid* the "
+        f"two fused by reciprocal rank fusion (k = {RRF_K}). Query latency is per search, "
+        "CPU only: top 5 for semantic and keyword, top 50 of each list fused for hybrid.",
+        "",
+        "| tools | ranking | model | top-1 | top-3 | MRR | query p50 / p95 (ms) |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for size in sizes:
+        for r in rows:
+            if r.tools != size or (r.mode == "keyword" and r.model != default_model):
+                continue
+            model = "(none)" if r.mode == "keyword" else r.model.split("/")[-1]
+            lines.append(
+                f"| {size} | {r.mode} | {model} | {r.top1:.1%} | {r.top3:.1%} | {r.mrr:.3f} "
+                f"| {r.p50_ms:.1f} / {r.p95_ms:.1f} |"
+            )
+    worst = next(
+        r
+        for r in rows
+        if r.tools == sizes[-1] and r.mode == "semantic" and r.model == default_model
+    )
+    lines += [
+        "",
+        f"Misses of the default search (semantic, {default_model.rsplit('/', maxsplit=1)[-1]}) at "
+        f"{worst.tools} tools, with the three tools it ranked first:",
+        "",
+        *(
+            f"- {text!r}: expected `{expect}`, got {', '.join(f'`{g}`' for g in got)}"
+            for text, expect, got in worst.misses
+        ),
+        "",
+    ]
+    return lines
+
+
+def render(reports: list[Report], data: EvalSet, scale: list[ScaleRow] | None = None) -> str:
     lines = [
         "# Tool search evaluation",
         "",
-        f"Generated by `python evals/search_eval.py` from `evals/tool_search.yaml`: "
-        f"{len(data.tools)} tools (10 real, {len(data.tools) - 10} distractors), "
-        f"{len(data.queries)} queries with one expected tool each, "
-        f"{len(data.negatives)} unrelated queries. CPU only ({sys.platform}).",
+        "Generated by `python evals/search_eval.py` (`make eval-search`) from "
+        f"`evals/tool_search.yaml`: {len(data.tools)} tools (10 real, "
+        f"{len(data.tools) - 10} distractors), {len(data.queries)} queries with one expected "
+        f"tool each, {len(data.negatives)} unrelated queries. CPU only ({sys.platform}).",
+        "",
+    ]
+    if scale:
+        lines += render_scale(scale, DEFAULT_MODEL)
+    lines += [
+        "## Models and query prefix (35 tools)",
         "",
         "| model | BGE query prefix | top-1 | top-3 | MRR | load (s) | index build (ms) "
         "| query p50 / p95 (ms) | memory (MiB) |",
@@ -272,11 +446,30 @@ def _run_isolated(model: str, *, prefix: bool) -> Report:
     return Report(**data)
 
 
+def _run_scale_isolated(model: str, sizes: tuple[int, ...]) -> list[ScaleRow]:
+    proc = subprocess.run(  # noqa: S603 - our own script, fixed arguments
+        [sys.executable, __file__, "--scale-worker", model, *map(str, sizes)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=1800,
+    )
+    rows = []
+    for data in json.loads(proc.stdout):
+        data["misses"] = [(t, e, list(g)) for t, e, g in data["misses"]]
+        rows.append(ScaleRow(**data))
+    return rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", nargs="+", default=list(MODELS))
+    parser.add_argument(
+        "--sizes", nargs="*", type=int, default=[35, *SIZES], help="catalog sizes; none skips"
+    )
     parser.add_argument("--out", type=Path, help="write the markdown report here")
     parser.add_argument("--worker", nargs=2, metavar=("MODEL", "PREFIX"), help=argparse.SUPPRESS)
+    parser.add_argument("--scale-worker", nargs="+", metavar="ARG", help=argparse.SUPPRESS)
     args = parser.parse_args()
     data = load_eval_set()
     if args.worker:
@@ -284,8 +477,15 @@ def main() -> None:
         report = evaluate(model, data, prefix=prefix == "yes")
         sys.stdout.write(json.dumps(dataclasses.asdict(report)))
         return
+    if args.scale_worker:
+        model, *sizes = args.scale_worker
+        rows = evaluate_scale(model, tuple(int(s) for s in sizes))
+        sys.stdout.write(json.dumps([dataclasses.asdict(r) for r in rows]))
+        return
+    sizes = tuple(args.sizes)
+    scale = [row for m in args.models for row in _run_scale_isolated(m, sizes)] if sizes else []
     reports = [_run_isolated(m, prefix=p) for m in args.models for p in (False, True)]
-    text = render(reports, data) + "\n"
+    text = render(reports, data, scale) + "\n"
     if args.out:
         args.out.write_text(text, encoding="utf-8")
         sys.stderr.write(f"wrote {args.out}\n")
