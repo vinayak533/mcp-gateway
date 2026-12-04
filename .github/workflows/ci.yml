@@ -59,6 +59,28 @@ jobs:
 
       - name: Test (with coverage gate on policy/ and server.py)
         run: make coverage
+        env:
+          PYTEST_ADDOPTS: --junitxml=junit.xml
+
+      # One annotation per failed test, so the failures show on the pull request
+      # (and through the API) without opening the log.
+      - name: Annotate failed tests
+        if: failure()
+        run: |
+          python3 - <<'EOF'
+          import pathlib, xml.etree.ElementTree as ET
+          report = pathlib.Path("junit.xml")
+          if report.exists():
+              for case in ET.parse(report).iter("testcase"):
+                  for kind in ("failure", "error"):
+                      problem = case.find(kind)
+                      if problem is None:
+                          continue
+                      name = f"{case.get('classname')}::{case.get('name')}"
+                      text = (problem.get("message") or problem.text or "")[:1500]
+                      text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error title={kind.upper()} {name}::{text}")
+          EOF
 
   # Windows has its own path rules (drive letters, device names, alternate data
   # streams, case-insensitive paths), so the firewall is tested there too. GNU make

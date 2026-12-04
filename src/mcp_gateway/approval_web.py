@@ -140,30 +140,37 @@ class WebApprover:
     ) -> None:
         """Run the page until cancelled. Use ``await tg.start(approver.serve)``."""
         listener = self._listen()
-        import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
+        # Closed here, not only by uvicorn: a cancellation (the normal way to stop
+        # this page) skips uvicorn's shutdown, which would leave the socket open.
+        with listener:
+            import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
 
-        config = uvicorn.Config(
-            self.app(),
-            host=self.host,
-            port=self.port,
-            log_config=None,
-            access_log=False,
-            lifespan="off",
-        )
-        server = quiet_uvicorn(config)
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(server.serve, [listener])
-            with anyio.fail_after(10):
-                while not server.started:  # noqa: ASYNC110 - uvicorn has no event for it
-                    await anyio.sleep(0.02)
-            self._started = True
-            log.warning("approval page: %s", self.url)
-            task_status.started()
+            config = uvicorn.Config(
+                self.app(),
+                host=self.host,
+                port=self.port,
+                log_config=None,
+                access_log=False,
+                lifespan="off",
+            )
+            server = quiet_uvicorn(config)
             try:
-                await anyio.sleep_forever()
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(server.serve, [listener])
+                    with anyio.fail_after(10):
+                        while not server.started:  # noqa: ASYNC110 - uvicorn has no event for it
+                            await anyio.sleep(0.02)
+                    self._started = True
+                    log.warning("approval page: %s", self.url)
+                    task_status.started()
+                    try:
+                        await anyio.sleep_forever()
+                    finally:
+                        self._started = False
+                        server.should_exit = True
             finally:
-                self._started = False
-                server.should_exit = True
+                for listening in getattr(server, "servers", ()):
+                    listening.close()
 
     def _listen(self) -> socket.socket:
         """The listening socket, on the configured port or (if it is taken) on a free one.

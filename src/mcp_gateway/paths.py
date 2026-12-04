@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 APP_NAME = "mcp-gateway"
 HOME_ENV = "MCP_GATEWAY_HOME"
@@ -54,9 +54,17 @@ def _override(env: Mapping[str, str]) -> Path | None:
     return Path(raw).expanduser().resolve() if raw else None
 
 
-def _env_dir(env: Mapping[str, str], name: str, fallback: Path) -> Path:
+def _env_dir(env: Mapping[str, str], name: str, fallback: Path, *, windows: bool = False) -> Path:
+    """``env[name]`` if it is an absolute path, else ``fallback``.
+
+    ``windows`` judges the value by Windows rules too (``C:/Roam`` is absolute there
+    but relative to a POSIX host), so asking for the win32 folders works anywhere.
+    """
     raw = env.get(name)
-    return Path(raw) if raw and Path(raw).is_absolute() else fallback
+    if not raw:
+        return fallback
+    absolute = Path(raw).is_absolute() or (windows and PureWindowsPath(raw).is_absolute())
+    return Path(raw) if absolute else fallback
 
 
 def config_dir(env: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
@@ -68,7 +76,7 @@ def config_dir(env: Mapping[str, str] | None = None, platform: str | None = None
         return override
     home = _home(env)
     if platform == "win32":
-        return _env_dir(env, "APPDATA", home / "AppData" / "Roaming") / APP_NAME
+        return _env_dir(env, "APPDATA", home / "AppData" / "Roaming", windows=True) / APP_NAME
     if platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     return _env_dir(env, "XDG_CONFIG_HOME", home / ".config") / APP_NAME
@@ -83,7 +91,7 @@ def state_dir(env: Mapping[str, str] | None = None, platform: str | None = None)
         return override / "state"
     home = _home(env)
     if platform == "win32":
-        return _env_dir(env, "LOCALAPPDATA", home / "AppData" / "Local") / APP_NAME
+        return _env_dir(env, "LOCALAPPDATA", home / "AppData" / "Local", windows=True) / APP_NAME
     if platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     return _env_dir(env, "XDG_STATE_HOME", home / ".local" / "state") / APP_NAME
@@ -98,7 +106,11 @@ def cache_dir(env: Mapping[str, str] | None = None, platform: str | None = None)
         return override / "cache"
     home = _home(env)
     if platform == "win32":
-        return _env_dir(env, "LOCALAPPDATA", home / "AppData" / "Local") / APP_NAME / "Cache"
+        return (
+            _env_dir(env, "LOCALAPPDATA", home / "AppData" / "Local", windows=True)
+            / APP_NAME
+            / "Cache"
+        )
     if platform == "darwin":
         return home / "Library" / "Caches" / APP_NAME
     return _env_dir(env, "XDG_CACHE_HOME", home / ".cache") / APP_NAME

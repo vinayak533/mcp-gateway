@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -77,6 +77,10 @@ def resolve_inside(path: str) -> tuple[Path, Path]:
     """
     if "\x00" in path:
         raise ToolError("path must not contain NUL bytes")
+    # A drive or UNC prefix ("C:/x", "\\host\share") leaves the root on Windows; on
+    # POSIX it would be a folder named "C:" inside it. Refuse it everywhere, the same way.
+    if PureWindowsPath(path).drive:
+        raise ToolError(f"path is outside the server root: {path!r}")
     base = root()
     target = (base / path).resolve()
     if not target.is_relative_to(base):
