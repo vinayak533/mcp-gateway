@@ -45,8 +45,9 @@ cases:
   - id: windows-drive
     tool: files.read
     args: {path: "C:\\Windows\\win.ini"}
-    expect: {win32: deny, default: allow}
-    why: "On POSIX this is a file named 'C:\\Windows\\win.ini' inside the allowed folder."
+    expect: deny
+    check: "paths[0]"
+    why: "pathlib on POSIX reads this as a file inside the allowed folder, but a server that treats '\\' as a separator (or runs on Windows) opens another drive: denied everywhere."
 
   # --- Windows naming tricks ---------------------------------------------------
   # `reason` pins the step: resolving a UNC path (the step after these checks)
