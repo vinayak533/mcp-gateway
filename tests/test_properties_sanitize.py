@@ -1,4 +1,4 @@
-"""Property tests for the text sanitizers (Phase 4: prove it).
+"""Property tests for the text sanitizers.
 
 The example-based tests in test_server.py show that known tricks are caught;
 these state what must hold for *every* input, and let Hypothesis look for the

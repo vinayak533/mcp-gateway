@@ -1,4 +1,4 @@
-"""Regression tests for bugs found by the end-to-end audit (E2E_REPORT.md).
+"""Regression tests for bugs found by the end-to-end audit.
 
 Each test is named after the finding it pins down and failed before the fix.
 """
@@ -71,7 +71,7 @@ def test_f001_init_survives_names_the_console_cannot_encode(tmp_path: Path) -> N
 def test_f002_end_of_input_is_not_a_yes(tmp_path: Path) -> None:
     """F-002: at end of input, init answered its own questions with the default (yes).
 
-    On Windows ``NUL`` is a character device, so ``veto-mcp init < NUL`` (how
+    On Windows ``NUL`` is a character device, so ``mcp-gateway-guard init < NUL`` (how
     schedulers and CI run things) passed the ``isatty`` check, read EOF for
     every question, and rewrote every client config without anyone agreeing.
     Nobody answering is not consent: it must stop and change nothing.
@@ -130,7 +130,7 @@ def test_f003_doctor_fails_when_a_client_starts_the_gateway_with_a_missing_progr
     env = _isolated_env(home)
     missing = tmp_path / "gone" / "python.exe"
     entry = {"command": str(missing), "args": ["-m", "mcp_gateway"]}
-    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"veto-mcp": entry}}))
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"mcp-gateway-guard": entry}}))
 
     checks = doctor.run(
         load_runtime_settings(env=env), env=env, cwd=project, servers=False, model=False
@@ -144,7 +144,7 @@ def test_f003_doctor_fails_when_a_client_starts_the_gateway_with_a_missing_progr
         "command": sys.executable,
         "args": ["-m", "mcp_gateway", "--config", str(tmp_path / "gone" / "gateway.yaml")],
     }
-    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"veto-mcp": entry}}))
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"mcp-gateway-guard": entry}}))
     checks = doctor.run(
         load_runtime_settings(env=env), env=env, cwd=project, servers=False, model=False
     )

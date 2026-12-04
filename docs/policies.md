@@ -4,7 +4,7 @@
 default-deny, and hot-reloaded: save the file and it is in force within two
 checks (about 4 seconds by default; the gateway waits until the file has
 stopped changing, so a half-written save is never loaded). An invalid file is
-rejected and the previous policy stays in force; check with `veto-mcp --check`.
+rejected and the previous policy stays in force; check with `mcp-gateway-guard --check`.
 
 ## How a decision is made
 
@@ -40,6 +40,11 @@ default: deny            # the only accepted value
 servers:                 # optional: facts every rule for one server shares
   db:
     sql_dialect: postgres  # every sql rule of db.* parses as this dialect
+  files:
+    resources: allow       # its resources (default: deny); see "Resources and prompts"
+    prompts:               # its prompts (default: deny)
+      decision: allow
+      names: [summarize]   # only these
 
 rules:
   - tool: server.tool    # or server.*
@@ -67,6 +72,7 @@ rules:
       - argument: path
         allowed_dirs: [../data]      # relative to policies.yaml's folder
         relative_to: ../data         # base for relative values (default: first allowed dir)
+        denied_names: [.env, "*.pem", .git]   # names off-limits anywhere inside them
     rate_limit:          # optional
       max_calls: 30
       per_seconds: 60
@@ -164,6 +170,27 @@ database's parser.
 The check runs before the server opens the file: a link created in between is
 not caught (see [limitations.md](limitations.md)).
 
+**Secrets inside an allowed folder.** A project folder usually holds files an
+agent has no business reading: `.env`, private keys, `.git` (its config can
+hold tokens). `denied_names` lists file and folder names, with `*` and `?`
+wildcards, that are off-limits at any depth below the allowed folder, for reads
+and for writes:
+
+```yaml
+    paths:
+      - argument: path
+        allowed_dirs: [/home/me/project]
+        denied_names: [.env, ".env.*", "*.pem", "*.key", "id_rsa*", .git, .ssh, .aws]
+```
+
+`/home/me/project/.env`, `/home/me/project/app/.git/config` and
+`/home/me/project/certs/server.pem` are refused ("'.env' is off-limits (denied
+name '.env')"); `/home/me/project/.envrc` is not. Names are matched on the real
+path (symlinks followed) relative to the allowed folder, so a link named
+`notes.txt` that points at `.env` is refused too; letter case is ignored on
+Windows and macOS. Each name is one component: `secrets/*.json` is rejected
+when the policy loads. The `filesystem` template (below) sets this list.
+
 ## Recipes
 
 Read-only database tool:
@@ -243,6 +270,32 @@ the AI, in that order. Gateway-wide defaults are in `gateway.yaml`
 
 All of this is pattern matching: it reduces exposure, it is not a guarantee.
 
+## Resources and prompts
+
+Downstream resources and prompts go through the gateway too, under the same
+default deny. Nothing of a server's is listed or readable until `servers:` says so:
+
+```yaml
+servers:
+  docs:
+    resources: allow                       # every resource of `docs`
+  files:
+    resources:
+      decision: allow
+      uris: ['file:///home/me/notes/.*\.md']   # only these (full match, the server's own URI)
+      result: {redact: [secrets], injection: strip}
+  team:
+    prompts: {decision: allow, names: [standup, summarize]}
+```
+
+The agent sees a resource as `mcp-gateway-guard://<server>/<its own URI>`
+(`mcp-gateway-guard://docs/docs://guide/install`) and a prompt as `<server>.<prompt>`
+(`team.standup`). Templates are listed the same way. What comes back is
+cleaned, size-limited, redacted and scanned for injected instructions exactly
+like a tool result, and every read or prompt is a `resource` or `prompt` audit
+entry. There is no `require_approval` for these: reading one is allowed or not.
+Change notifications and subscriptions are not forwarded; clients list again.
+
 ## Templates
 
 Built-in rules for well-known servers, written for their real tool names. Each
@@ -261,10 +314,10 @@ someone chose rather than the bare default.
 Use them when setting up, or print one to paste into an existing policy:
 
 ```bash
-veto-mcp init --template filesystem --template sqlite=notes   # NAME[=SERVER]
-veto-mcp policy templates                                     # list them
-veto-mcp policy templates github --server gh                  # print as policies.yaml
-veto-mcp policy templates github --server gh --tests          # its sample calls
+mcp-gateway-guard init --template filesystem --template sqlite=notes   # NAME[=SERVER]
+mcp-gateway-guard policy templates                                     # list them
+mcp-gateway-guard policy templates github --server gh                  # print as policies.yaml
+mcp-gateway-guard policy templates github --server gh --tests          # its sample calls
 ```
 
 Without `=SERVER`, `init` applies a template to every imported server that runs
@@ -301,10 +354,10 @@ A typical rollout: run in `audit-only` for a few days, draft a policy with
 ## Testing a policy
 
 ```bash
-veto-mcp --check                                   # schema and cross-references
-veto-mcp policy test checks/policy-tests.yaml      # sample calls and expected verdicts
-veto-mcp policy explain files.read_file path=../x  # which rule and check decide one call
-veto-mcp policy suggest -o draft.yaml              # a draft allowlist from the audit log
+mcp-gateway-guard --check                                   # schema and cross-references
+mcp-gateway-guard policy test checks/policy-tests.yaml      # sample calls and expected verdicts
+mcp-gateway-guard policy explain files.read_file path=../x  # which rule and check decide one call
+mcp-gateway-guard policy suggest -o draft.yaml              # a draft allowlist from the audit log
 ```
 
 Each command uses the policy the gateway would load, or `--policies FILE` (read
@@ -341,7 +394,7 @@ the passing ones too), so it fits in CI or a pre-commit hook.
 ### `policy explain`
 
 ```text
-$ veto-mcp policy explain sqlite.run_query '{"sql": "DELETE FROM notes"}'
+$ mcp-gateway-guard policy explain sqlite.run_query '{"sql": "DELETE FROM notes"}'
 policy     config/policies.yaml
 tool       sqlite.run_query
 arguments  {"sql": "DELETE FROM notes"}

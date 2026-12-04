@@ -30,16 +30,31 @@ import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
-
-import numpy as np
-from numpy.typing import NDArray
+from typing import TYPE_CHECKING, Any, Protocol
 
 from mcp_gateway.downstream import DownstreamTool
 
-log = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
-Vectors = NDArray[np.float32]
+    Vectors = NDArray[np.float32]
+else:
+
+    class _LazyNumpy:
+        """numpy, imported on first use: the index is built in the background once the
+        gateway is serving, and importing numpy first would delay the MCP handshake."""
+
+        def __getattr__(self, name: str) -> Any:
+            import numpy  # noqa: PLC0415
+
+            globals()["np"] = numpy
+            return getattr(numpy, name)
+
+    np = _LazyNumpy()
+    Vectors = Any  # NDArray[np.float32] for the type checker; importable without numpy
+
+log = logging.getLogger(__name__)
 MAX_DOC_CHARS = 2000
 MAX_PARAMS = 32
 

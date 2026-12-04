@@ -1,4 +1,4 @@
-"""Phase 3: typed, validated configuration with readable errors."""
+"""Typed, validated configuration with readable errors."""
 
 from __future__ import annotations
 
@@ -538,3 +538,67 @@ def test_new_sections_have_safe_defaults(tmp_path: Path) -> None:
     assert "web" not in cfg.approval.methods
     bad = MINIMAL + "approval:\n  web: {host: 0.0.0.0}\n"
     assert "loopback" in gateway_error(tmp_path, bad)
+
+
+# --------------------------------------------------------------------------- #
+# Servers started through a package runner (npx -y, uvx, ...)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("command", "args", "expected"),
+    [
+        ("npx", ["-y", "@modelcontextprotocol/server-filesystem", "/srv/data"], True),
+        (r"C:\Program Files\nodejs\npx.cmd", ["-y", "pkg"], True),
+        ("/usr/local/bin/uvx", ["mcp-server-fetch"], True),
+        ("pipx", ["run", "some-server"], True),
+        ("docker", ["run", "-i", "--rm", "mcp/fetch"], True),
+        ("docker", ["--context", "x", "exec", "c", "srv"], False),
+        ("pnpm", ["dlx", "pkg"], True),
+        ("uv", ["tool", "run", "pkg"], True),
+        ("uv", ["run", "server.py"], False),
+        ("python", ["-m", "my_server"], False),
+        ("node", ["server.js"], False),
+        ("npxx", [], False),
+    ],
+)
+def test_package_runners_are_recognised(command: str, args: list[str], expected: bool) -> None:
+    assert config.launches_package(command, args) is expected
+
+
+def test_package_runner_servers_get_time_to_download(tmp_path: Path) -> None:
+    """First start of `npx -y` downloads the server; 30 s killed it mid-install once
+    (and npm's cache stayed broken afterwards). Own values still win."""
+    cfg = gateway(
+        tmp_path,
+        """
+        version: 1
+        defaults: {timeouts: {connect_seconds: 30, call_seconds: 9}}
+        servers:
+          - {name: fs, command: npx, args: [-y, "@modelcontextprotocol/server-filesystem"]}
+          - {name: fetch, command: uvx, args: [mcp-server-fetch], timeouts: {connect_seconds: 12}}
+          - {name: local, command: python, args: [server.py]}
+          - name: slow
+            command: npx
+            args: [-y, pkg]
+            timeouts: {call_seconds: 5}
+        """,
+    )
+    by_name = {s.name: s.timeouts for s in cfg.servers}
+    assert by_name["fs"].connect_seconds == config.PACKAGE_RUNNER_CONNECT_SECONDS
+    assert by_name["fs"].call_seconds == 9  # the rest of the defaults still apply
+    assert by_name["fetch"].connect_seconds == 12  # set on the server itself
+    assert by_name["local"].connect_seconds == 30
+    assert by_name["slow"].connect_seconds == config.PACKAGE_RUNNER_CONNECT_SECONDS
+    assert by_name["slow"].call_seconds == 5
+
+
+def test_package_runner_floor_never_lowers_a_longer_default(tmp_path: Path) -> None:
+    cfg = gateway(
+        tmp_path,
+        """
+        version: 1
+        defaults: {timeouts: {connect_seconds: 600}}
+        servers:
+          - {name: fs, command: npx, args: [-y, pkg]}
+        """,
+    )
+    assert cfg.servers[0].timeouts.connect_seconds == 600

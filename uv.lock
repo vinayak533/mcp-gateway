@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1473,6 +1473,87 @@ sdist = { url = "https://files.pythonhosted.org/packages/9d/8d/e0d339616f4810e90
 wheels = [
     { url = "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl", hash = "sha256:dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377", size = 368664, upload-time = "2026-10-02T22:06:52.119Z" },
 ]
+
+[[package]]
+name = "mcp-gateway-guard"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "anyio" },
+    { name = "fastembed" },
+    { name = "httpx2" },
+    { name = "jsonschema" },
+    { name = "mcp" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pyyaml" },
+    { name = "regex" },
+    { name = "sqlglot" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "cyclonedx-bom" },
+    { name = "hypothesis" },
+    { name = "mutmut", marker = "sys_platform != 'win32'" },
+    { name = "mypy" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+    { name = "pip-audit" },
+    { name = "pre-commit" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+    { name = "types-jsonschema" },
+    { name = "types-pyyaml" },
+    { name = "types-regex" },
+    { name = "uv" },
+]
+otel = [
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", specifier = ">=4.16,<5" },
+    { name = "cyclonedx-bom", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
+    { name = "fastembed", specifier = ">=0.9.1,<0.10" },
+    { name = "httpx2", specifier = ">=2.16,<3" },
+    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170,<7" },
+    { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "mutmut", marker = "sys_platform != 'win32' and extra == 'dev'", specifier = ">=3.8,<4" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4,<3" },
+    { name = "numpy", specifier = ">=2.4,<3" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'dev'", specifier = ">=1.45,<2" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.45,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'dev'", specifier = ">=1.45,<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.45,<2" },
+    { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.10,<3" },
+    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.7,<5" },
+    { name = "pydantic", specifier = ">=2.14,<3" },
+    { name = "pydantic-settings", specifier = ">=2.16,<3" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2,<10" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4,<2" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0,<8" },
+    { name = "pyyaml", specifier = ">=6.0.3,<7" },
+    { name = "regex", specifier = ">=2026.11.19" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.4,<0.18" },
+    { name = "sqlglot", specifier = ">=30.30,<31" },
+    { name = "starlette", specifier = ">=1.10,<2" },
+    { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.26" },
+    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.12" },
+    { name = "types-regex", marker = "extra == 'dev'" },
+    { name = "uv", marker = "extra == 'dev'", specifier = ">=0.13.7,<0.14" },
+    { name = "uvicorn", specifier = ">=0.54,<1" },
+]
+provides-extras = ["otel", "dev"]
 
 [[package]]
 name = "mcp-types"
@@ -3585,87 +3666,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cf
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl", hash = "sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf", size = 87427, upload-time = "2026-09-25T06:52:35.829Z" },
 ]
-
-[[package]]
-name = "veto-mcp"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "anyio" },
-    { name = "fastembed" },
-    { name = "httpx2" },
-    { name = "jsonschema" },
-    { name = "mcp" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyyaml" },
-    { name = "regex" },
-    { name = "sqlglot" },
-    { name = "starlette" },
-    { name = "uvicorn" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "cyclonedx-bom" },
-    { name = "hypothesis" },
-    { name = "mutmut", marker = "sys_platform != 'win32'" },
-    { name = "mypy" },
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-    { name = "pip-audit" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-    { name = "types-jsonschema" },
-    { name = "types-pyyaml" },
-    { name = "types-regex" },
-    { name = "uv" },
-]
-otel = [
-    { name = "opentelemetry-exporter-otlp-proto-http" },
-    { name = "opentelemetry-sdk" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anyio", specifier = ">=4.16,<5" },
-    { name = "cyclonedx-bom", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
-    { name = "fastembed", specifier = ">=0.9.1,<0.10" },
-    { name = "httpx2", specifier = ">=2.16,<3" },
-    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170,<7" },
-    { name = "jsonschema", specifier = ">=4.26,<5" },
-    { name = "mcp", specifier = ">=2.3,<3" },
-    { name = "mutmut", marker = "sys_platform != 'win32' and extra == 'dev'", specifier = ">=3.8,<4" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4,<3" },
-    { name = "numpy", specifier = ">=2.4,<3" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'dev'", specifier = ">=1.45,<2" },
-    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.45,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'dev'", specifier = ">=1.45,<2" },
-    { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.45,<2" },
-    { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.10,<3" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.7,<5" },
-    { name = "pydantic", specifier = ">=2.14,<3" },
-    { name = "pydantic-settings", specifier = ">=2.16,<3" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2,<10" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4,<2" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0,<8" },
-    { name = "pyyaml", specifier = ">=6.0.3,<7" },
-    { name = "regex", specifier = ">=2026.11.19" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.4,<0.18" },
-    { name = "sqlglot", specifier = ">=30.30,<31" },
-    { name = "starlette", specifier = ">=1.10,<2" },
-    { name = "types-jsonschema", marker = "extra == 'dev'", specifier = ">=4.26" },
-    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.12" },
-    { name = "types-regex", marker = "extra == 'dev'" },
-    { name = "uv", marker = "extra == 'dev'", specifier = ">=0.13.7,<0.14" },
-    { name = "uvicorn", specifier = ">=0.54,<1" },
-]
-provides-extras = ["otel", "dev"]
 
 [[package]]
 name = "virtualenv"

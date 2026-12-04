@@ -1,4 +1,4 @@
-"""Phase 1: `veto-mcp doctor`."""
+"""`mcp-gateway-guard doctor`."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "USERPROFILE": str(home),
         "APPDATA": str(home / "AppData" / "Roaming"),
         "XDG_CONFIG_HOME": str(home / ".config"),
-        "MCP_GATEWAY_HOME": str(tmp_path / "veto"),
+        "MCP_GATEWAY_HOME": str(tmp_path / "guard-home"),
     }
 
 
@@ -114,7 +114,10 @@ def test_bypass_other_servers_and_shells(tmp_path: Path, env: dict[str, str]) ->
         json.dumps(
             {
                 "mcpServers": {
-                    "veto-mcp": {"command": "uvx", "args": ["veto-mcp", "--config", str(path)]},
+                    "mcp-gateway-guard": {
+                        "command": "uvx",
+                        "args": ["mcp-gateway-guard", "--config", str(path)],
+                    },
                     "filesystem": {"command": "npx"},
                 }
             }
@@ -122,8 +125,8 @@ def test_bypass_other_servers_and_shells(tmp_path: Path, env: dict[str, str]) ->
         encoding="utf-8",
     )
     code = clients.location_for("claude-code", "project", tmp_path, env).path
-    same = {"command": "veto-mcp", "args": ["--config", str(path)]}
-    code.write_text(json.dumps({"mcpServers": {"veto-mcp": same}}), "utf-8")
+    same = {"command": "mcp-gateway-guard", "args": ["--config", str(path)]}
+    code.write_text(json.dumps({"mcpServers": {"mcp-gateway-guard": same}}), "utf-8")
 
     checks = by_id(
         doctor.run(load_runtime_settings(), env=env, cwd=tmp_path, servers=False, model=False)
@@ -148,8 +151,8 @@ def test_the_config_the_clients_use_is_the_one_checked(tmp_path: Path, env: dict
     path = write_gateway(tmp_path / "elsewhere", [])
     desktop = clients.location_for("claude-desktop", None, tmp_path, env).path
     desktop.parent.mkdir(parents=True)
-    entry = {"command": "uvx", "args": ["veto-mcp", "--config", str(path)]}
-    desktop.write_text(json.dumps({"mcpServers": {"veto-mcp": entry}}), encoding="utf-8")
+    entry = {"command": "uvx", "args": ["mcp-gateway-guard", "--config", str(path)]}
+    desktop.write_text(json.dumps({"mcpServers": {"mcp-gateway-guard": entry}}), encoding="utf-8")
     checks = by_id(
         doctor.run(load_runtime_settings(), env=env, cwd=tmp_path, servers=False, model=False)
     )
@@ -191,7 +194,7 @@ def test_doctor_json_on_the_command_line(tmp_path: Path) -> None:
         timeout=60,
         check=False,
         env={
-            "MCP_GATEWAY_HOME": str(tmp_path / "veto"),
+            "MCP_GATEWAY_HOME": str(tmp_path / "guard-home"),
             "HOME": str(tmp_path),
             "USERPROFILE": str(tmp_path),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),

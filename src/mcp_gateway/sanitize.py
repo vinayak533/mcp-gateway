@@ -1,4 +1,4 @@
-"""Handling of untrusted text from downstream servers (Phase 10).
+"""Handling of untrusted text from downstream servers.
 
 Tool names, descriptions, schemas and results all come from downstream
 servers, which the gateway does not trust: a malicious or compromised server

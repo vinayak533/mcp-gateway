@@ -1,22 +1,39 @@
 # Setup commands
 
-Everything here runs the same way as `uvx veto-mcp <command>`,
-`pipx run veto-mcp <command>`, `npx -y veto-mcp <command>`, or `veto-mcp
-<command>` once installed (`uv tool install veto-mcp`, `pipx install veto-mcp`).
+Install with `install.sh` / `install.ps1` (see the README), or
+`uv tool install mcp-gateway-guard`. Everything here also runs as `uvx mcp-gateway-guard <command>`
+`pipx run mcp-gateway-guard <command>` or `npx -y mcp-gateway-guard <command>`.
 From a checkout, `python -m mcp_gateway <command>` is the same program.
 
 | Command | Does |
 | --- | --- |
-| `veto-mcp` (no command) | serves MCP over stdio; what a client runs |
-| `veto-mcp init` | imports servers from your clients, writes `gateway.yaml` and a starter policy, offers to rewrite the clients |
-| `veto-mcp install --client <name>` | adds the gateway to one client (`--print`: only show the snippet) |
-| `veto-mcp undo` | restores the client files `init` / `install` changed |
-| `veto-mcp doctor` | checks the setup; `--json` for tooling |
-| `veto-mcp migrate` | updates `gateway.yaml` / `policies.yaml` to the current schema |
-| `veto-mcp models download` / `status` | the semantic search model |
+| `mcp-gateway-guard` (no command) | serves MCP over stdio; what a client runs |
+| `mcp-gateway-guard init` | imports servers from your clients, writes `gateway.yaml` and a starter policy, offers to rewrite the clients |
+| `mcp-gateway-guard install --client <name>` | adds the gateway to one client (`--print`: only show the snippet) |
+| `mcp-gateway-guard undo` | restores the client files `init` / `install` changed |
+| `mcp-gateway-guard doctor` | checks the setup; `--json` for tooling |
+| `mcp-gateway-guard migrate` | updates `gateway.yaml` / `policies.yaml` to the current schema |
+| `mcp-gateway-guard models download` / `status` | the semantic search model |
 
 These commands talk to a person and print to stdout. When serving, stdout is
 the MCP protocol stream and every message goes to stderr.
+
+## Installer options
+
+`install.sh` (macOS, Linux) and `install.ps1` (Windows) read these environment
+variables. Arguments after `sh -s --`, or `.\install.ps1 -InitArgs ...`, are
+passed to `init` (`--yes`, `--client claude-code`, `--template filesystem`).
+
+| Variable | Effect |
+| --- | --- |
+| `MCP_GATEWAY_GUARD_SOURCE` | what to install: a package spec, a wheel, a folder or a git URL (default: the checkout the script runs from, else PyPI) |
+| `MCP_GATEWAY_GUARD_VERSION` | a version from PyPI, such as `0.1.0` (default: the latest) |
+| `MCP_GATEWAY_GUARD_NO_MODEL=1` | skip the model download (search uses keywords until the gateway downloads it) |
+| `MCP_GATEWAY_GUARD_NO_INIT=1` | skip `init` and `doctor` |
+| `MCP_GATEWAY_GUARD_NO_MODIFY_PATH=1` | do not add uv's tool folder to your shell profile |
+
+Without a terminal (CI), `init` runs with `--yes --no-rewrite`: the gateway's
+files are written and client configs are left alone.
 
 ## Where files live
 
@@ -35,14 +52,14 @@ gateway runs or the policy it enforces.
 ## `init`
 
 ```bash
-veto-mcp init                 # asks before each step
-veto-mcp init --yes           # answers yes to everything (scripts, CI)
-veto-mcp init --single-file   # the policy goes in gateway.yaml under `policies:`
-veto-mcp init --client cursor --client vscode   # only these clients
-veto-mcp init --no-rewrite    # import, but leave the client configs alone
-veto-mcp init --discover      # start each server once, list its tools in the policy
-veto-mcp init --config-dir ./somewhere          # write the files elsewhere
-veto-mcp init --template filesystem --template sqlite=notes   # built-in policy templates
+mcp-gateway-guard init                 # asks before each step
+mcp-gateway-guard init --yes           # answers yes to everything (scripts, CI)
+mcp-gateway-guard init --single-file   # the policy goes in gateway.yaml under `policies:`
+mcp-gateway-guard init --client cursor --client vscode   # only these clients
+mcp-gateway-guard init --no-rewrite    # import, but leave the client configs alone
+mcp-gateway-guard init --discover      # start each server once, list its tools in the policy
+mcp-gateway-guard init --config-dir ./somewhere          # write the files elsewhere
+mcp-gateway-guard init --template filesystem --template sqlite=notes   # built-in policy templates
 ```
 
 1. **Detects** each client's config (below) that exists. A file that cannot
@@ -78,7 +95,7 @@ with `--force`), and are kept as `<name>.bak-<time>`.
 
 The client entry starts the gateway with an absolute `--config` path, so it
 finds the same files wherever the client launches it. It runs the interpreter
-that ran `init`, or `uvx veto-mcp` / `pipx run veto-mcp` when `init` itself
+that ran `init`, or `uvx mcp-gateway-guard` / `pipx run mcp-gateway-guard` when `init` itself
 ran from a throwaway uvx or pipx environment.
 
 ## Clients
@@ -108,8 +125,8 @@ is committed to git now contains a path on your machine: prefer
 
 Every `init` / `install` run that changes a client file records it first:
 `<state folder>/backups/<time>-<command>/manifest.json` plus a copy of each
-original. `veto-mcp undo` reverts the latest run that is not undone yet (run
-it again for the one before); `veto-mcp undo --list` shows them all.
+original. `mcp-gateway-guard undo` reverts the latest run that is not undone yet (run
+it again for the one before); `mcp-gateway-guard undo --list` shows them all.
 
 - A file nobody changed since is restored byte for byte, comments included.
 - A file edited since gets only its server key back, so your later edits stay.
@@ -119,9 +136,9 @@ it again for the one before); `veto-mcp undo --list` shows them all.
 ## `doctor`
 
 ```bash
-veto-mcp doctor              # readable report; exit 1 if anything fails
-veto-mcp doctor --json       # {"ok": bool, "checks": [{id, title, status, summary, details, fix}]}
-veto-mcp doctor --no-servers --no-model --timeout 10
+mcp-gateway-guard doctor              # readable report; exit 1 if anything fails
+mcp-gateway-guard doctor --json       # {"ok": bool, "checks": [{id, title, status, summary, details, fix}]}
+mcp-gateway-guard doctor --no-servers --no-model --timeout 10
 ```
 
 | Check | Fails / warns when |
@@ -142,8 +159,8 @@ start the gateway with (from their `--config` argument), and says so.
 Both files carry `version: 1`. A file without `version:` predates the field
 and is version 1 in content; `migrate` writes the number in by editing that
 one line, so comments and layout are kept, and keeps the original as
-`<name>.bak-<time>`. A file from a newer veto-mcp is refused with "upgrade
-veto-mcp". `--dry-run` shows what would change. Later schema changes will add
+`<name>.bak-<time>`. A file from a newer mcp-gateway-guard is refused with "upgrade
+mcp-gateway-guard". `--dry-run` shows what would change. Later schema changes will add
 steps here; a step that restructures data re-writes the file and says so.
 
 ## The search model
@@ -160,16 +177,32 @@ not wait for it:
   says so and what to do, and the next start tries again.
 - `search.allow_download: false` never touches the network: keyword search
   unless the model is already cached.
-- `veto-mcp models download` fetches it in the foreground with a progress
-  bar; `veto-mcp models status` says whether it is there (exit 1 if not).
+- `mcp-gateway-guard models download` fetches it in the foreground with a progress
+  bar; `mcp-gateway-guard models status` says whether it is there (exit 1 if not).
+
+## Startup and troubleshooting
+
+- **The client starts before the servers.** The gateway answers its MCP client
+  at once and connects downstream servers in the background (Claude Code gives
+  a server 5 s, `MCP_CONNECT_TIMEOUT_MS`). A call that arrives first waits up to
+  45 s for its server; `search_tools` says which servers are still connecting.
+- **Claude Code shows no gateway tools.** Its entry needs `"alwaysLoad": true`
+  (what `init` writes): otherwise Claude Code hides MCP tools behind its own
+  tool search and the agent may never look.
+- **`npx` servers on first run** download before they answer; such servers get
+  at least 180 s to connect. If npm reports `ENOENT` for a `package.json` under
+  `_npx`, an earlier download was interrupted: delete the `_npx` folder in npm's
+  cache (`npm config get cache` shows where; `npm cache clean` does not touch it).
+- **Slow first start under `PYTHONDONTWRITEBYTECODE`**: install with
+  `--compile-bytecode` (the installers and the configs `init` writes do).
 
 ## Why the npm package is only a launcher
 
-`npx -y veto-mcp` exists for clients and users who only know how to launch npm
+The launcher exists for clients and users who only know how to launch npm
 packages. Rewriting the gateway in TypeScript would mean two implementations
 of the firewall, and shipping a Python runtime inside an npm package is large
 and platform-specific. So the npm package is 60 lines of JavaScript with no
-dependencies: it runs `uvx --from veto-mcp==<same version> veto-mcp` (or
+dependencies: it runs `uvx --from mcp-gateway-guard==<same version> mcp-gateway-guard` (or
 `pipx run --spec ...`) with stdin, stdout and stderr passed through, forwards
 signals and the exit code, and, if neither uv nor pipx is installed, says how
 to get uv and exits with 127. The two packages are versioned together.

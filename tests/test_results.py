@@ -1,4 +1,4 @@
-"""Phase 3 (security completion), the result side: redaction, per-tool size limits,
+"""Tool results: redaction, per-tool size limits,
 and what happens to results that look like instructions (flag, strip, block)."""
 
 from __future__ import annotations

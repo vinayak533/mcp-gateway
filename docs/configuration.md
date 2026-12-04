@@ -3,8 +3,8 @@
 Two YAML documents, both validated strictly at startup (unknown keys, wrong
 types and duplicate keys are errors, reported all at once with "did you mean"
 hints). A bad file stops the gateway with a readable message, never a stack
-trace mid-run. Check them any time with `veto-mcp --check`, or everything,
-servers included, with `veto-mcp doctor`. `veto-mcp init` writes both for you
+trace mid-run. Check them any time with `mcp-gateway-guard --check`, or everything,
+servers included, with `mcp-gateway-guard doctor`. `mcp-gateway-guard init` writes both for you
 ([setup.md](setup.md)).
 
 | Document | What | Env variable / flag |
@@ -65,8 +65,8 @@ changes (only the policy is re-read; server changes need a restart).
 ### Versions
 
 Both documents carry `version: 1` (a missing `version` is read as 1). A file
-with another number is refused with what to do: `veto-mcp migrate` for an
-older one, "upgrade veto-mcp" for a newer one. `migrate` keeps comments and
+with another number is refused with what to do: `mcp-gateway-guard migrate` for an
+older one, "upgrade mcp-gateway-guard" for a newer one. `migrate` keeps comments and
 writes a `.bak-<time>` copy first ([setup.md](setup.md#migrate)).
 
 ## Process settings
@@ -191,12 +191,12 @@ overwrites the oldest file, the next entry carries `history_dropped_through`
 hand fails verification. Check it:
 
 ```bash
-veto-mcp audit verify          # exit 0: intact; 1: an entry was changed, removed or inserted
-veto-mcp audit verify --json
-veto-mcp audit verify --expect <last hash printed earlier>   # also: was the log cut or rewritten?
+mcp-gateway-guard audit verify          # exit 0: intact; 1: an entry was changed, removed or inserted
+mcp-gateway-guard audit verify --json
+mcp-gateway-guard audit verify --expect <last hash printed earlier>   # also: was the log cut or rewritten?
 ```
 
-`veto-mcp doctor` runs the same check. Several gateways (one per stdio client)
+`mcp-gateway-guard doctor` runs the same check. Several gateways (one per stdio client)
 can share one log: writes take a lock on `audit.jsonl.lock`. A chain on its
 own cannot show that the newest entries were cut off, or that the whole log was
 rewritten. For that, note the last hash `verify` prints somewhere the gateway's
@@ -261,10 +261,10 @@ Claude Code.
 serve:
   shutdown_grace_seconds: 10   # SIGTERM / Ctrl+C: running calls get this long
 telemetry:
-  otel:                        # needs: pip install 'veto-mcp[otel]'
+  otel:                        # needs: pip install 'mcp-gateway-guard[otel]'
     enabled: false
     endpoint: null             # OTLP/HTTP base URL; default OTEL_EXPORTER_OTLP_* env
-    service_name: veto-mcp
+    service_name: mcp-gateway-guard
     metric_interval_seconds: 30
   prometheus:                  # GET /metrics, Streamable HTTP mode only
     enabled: true

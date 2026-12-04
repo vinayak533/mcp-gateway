@@ -1,6 +1,6 @@
 # Versioning policy
 
-veto-mcp follows [Semantic Versioning 2.0.0](https://semver.org/). Every
+mcp-gateway-guard follows [Semantic Versioning 2.0.0](https://semver.org/). Every
 change is recorded in [CHANGELOG.md](../CHANGELOG.md)
 ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format).
 
@@ -39,7 +39,7 @@ Rules:
   in any minor release. Consumers must ignore fields they do not know.
 - **Breaking changes are announced** under "Changed" with **breaking** in the
   changelog, with the fix. When a config schema version changes,
-  `veto-mcp migrate` converts old files, and the old version keeps loading with
+  `mcp-gateway-guard migrate` converts old files, and the old version keeps loading with
   a warning for at least one minor release.
 - **Security fixes may tighten behaviour in a patch release.** If a policy
   allowed something it was meant to deny, a patch can deny it. This is the one

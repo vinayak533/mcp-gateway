@@ -1,4 +1,4 @@
-"""The agent-facing MCP server (Phase 6), wired to the firewall, approvals and audit.
+"""The agent-facing MCP server, wired to the firewall, approvals and audit.
 
 The agent sees exactly two tools:
 
@@ -39,7 +39,7 @@ SIGTERM (:mod:`mcp_gateway.shutdown`).
 
 from __future__ import annotations
 
-import contextlib
+import base64
 import hmac
 import json
 import logging
@@ -47,20 +47,23 @@ import socket
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Annotated, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast
 
 import anyio
 import anyio.abc
 import anyio.to_thread
 import mcp_types
-import uvicorn
+from mcp import MCPError
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.dispatcher import ProgressFnT
+from mcp_types.jsonrpc import INVALID_PARAMS
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -74,7 +77,7 @@ from mcp_gateway.approval import (
     TerminalApprover,
     elicitation_approved,
 )
-from mcp_gateway.approval_web import WebApprover
+from mcp_gateway.approval_web import WebApprover, quiet_uvicorn
 from mcp_gateway.audit import AuditError, AuditLog, Metrics, Redactor
 from mcp_gateway.config import LoadedConfig, ServeSettings, iter_secret_values, model_cache_dir
 from mcp_gateway.downstream import (
@@ -97,6 +100,7 @@ from mcp_gateway.index import (
     ToolIndex,
 )
 from mcp_gateway.logging_setup import RUN_ID, correlation_id, known_secrets
+from mcp_gateway.passthrough import SCHEME, Passthrough, PassthroughError
 from mcp_gateway.policy.engine import PolicyDecision
 from mcp_gateway.policy.store import PolicyStore
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
@@ -109,8 +113,12 @@ from mcp_gateway.sanitize import (
     tool_problem,
 )
 from mcp_gateway.schema_check import SchemaCheckError, check_arguments, compile_schema
+from mcp_gateway.schema_check import preload as preload_schema_check
 from mcp_gateway.shutdown import Shutdown
 from mcp_gateway.telemetry import Telemetry, current_trace_ids
+
+if TYPE_CHECKING:
+    import uvicorn
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +128,10 @@ MAX_TOOL_NAME = 300
 # server can invent names without end; the set that remembers them must not grow).
 MAX_REJECTIONS_RECORDED = 1000
 EXPIRE_EVERY_SECONDS = 5.0
+STARTUP_WAIT_SECONDS = 45.0
+"""How long a request that arrives during startup waits for the servers to connect
+(each first attempt is bounded by its own ``connect_seconds``). After that it goes
+ahead with the servers that are ready."""
 MAX_VALIDATORS = 5000
 
 Status = Literal[
@@ -220,6 +232,9 @@ class CallContext:
     request_state: str | None = None
     input_responses: Mapping[str, Any] | None = None
     elicit: Callable[[str, dict[str, Any]], Awaitable[mcp_types.ElicitResult]] | None = None
+    progress: ProgressFnT | None = None
+    """Relays the downstream server's progress notifications to the client (a no-op
+    when the client sent no progress token)."""
 
     @property
     def modern(self) -> bool:
@@ -283,10 +298,20 @@ class Gateway:
         approvers: Mapping[str, Approver] | None = None,
         audit: AuditLog | None = None,
         telemetry: Telemetry | None = None,
+        background_start: bool = False,
     ) -> None:
         """``embedder`` is used as given. Otherwise ``embedder_factory`` (default: the
         configured FastEmbed model) makes one from the cache, and while it cannot,
-        search matches keywords."""
+        search matches keywords.
+
+        ``background_start``: entering returns at once, and the downstream servers
+        connect and the index is built in the background (what :func:`run` uses, so
+        the MCP client gets its handshake within its own connect limit, 5 s in Claude
+        Code). ``search_tools``, ``call_tool`` and the resource and prompt requests
+        wait, up to :data:`STARTUP_WAIT_SECONDS`, for that to finish. Without it,
+        entering returns once everything is ready."""
+        self._background_start = background_start
+        self._warm = anyio.Event()
         self.loaded = loaded
         cfg = loaded.gateway
         self.config = cfg
@@ -344,35 +369,34 @@ class Gateway:
         self._tools_changed = anyio.Event()
         self._validators: dict[str, Any] = {}
         self._stack: AsyncExitStack | None = None
+        self.passthrough = Passthrough(self)
+
+    @property
+    def result_redactor(self) -> ResultRedactor:
+        return self._result_redactor
 
     # -- lifecycle ---------------------------------------------------------- #
     async def __aenter__(self) -> Self:
         async with AsyncExitStack() as stack:
             tg = await stack.enter_async_context(anyio.create_task_group())
             stack.callback(tg.cancel_scope.cancel)
+            self.manager.wait_on_enter = not self._background_start
             await stack.enter_async_context(self.manager)
-            self.index = await self._initial_index()
-            await self.refresh()
-            if isinstance(self.index, LexicalIndex) and self.config.search.allow_download:
-                tg.start_soon(self._load_model_in_background)
+            if self._background_start:
+                tg.start_soon(self._warm_up, tg, name="gateway warm-up")
+            else:
+                await self._warm_up(tg)
             if self.config.policy.reload_seconds > 0:
                 tg.start_soon(self.policy.watch, self.config.policy.reload_seconds)
             web = self._approvers.get("web")
             if isinstance(web, WebApprover):
                 await tg.start(web.serve)
-            tg.start_soon(self._reindex_on_change)
             tg.start_soon(self._expire_approvals)
             self._stack = stack.pop_all()
         self.started = True
         self.telemetry.observe(self.status)
-        self.audit.try_write(
-            "gateway.start",
-            run_id=RUN_ID,
-            servers=[s.name for s in self.config.enabled_servers],
-            tools=len(self._visible),
-            policy_rules=len(self.loaded.policies.rules),
-            policy_mode=self.config.policy.mode,
-        )
+        if not self._background_start:
+            self._announce_start()
         if self.config.policy.mode != "enforce":
             log.warning(
                 "policy mode is %s: the policy is NOT enforced (%s). Set policy.mode: "
@@ -402,6 +426,7 @@ class Gateway:
                     reason=self.stop_reason or ("error" if exc_type else "stopped"),
                     metrics=self.metrics.snapshot(),
                 )
+                self.audit.close()
                 await anyio.to_thread.run_sync(self.telemetry.shutdown)
 
     # -- health and shutdown ------------------------------------------------- #
@@ -425,6 +450,11 @@ class Gateway:
             return "draining", [f"shutting down ({self.stop_reason or 'requested'})"]
         if not self.started:
             return "starting", ["starting up"]
+        if not self._warm.is_set():
+            waiting = self.starting_servers()
+            return "starting", [
+                "connecting to " + ", ".join(waiting) if waiting else "building the search index"
+            ]
         if not self.audit.healthy:
             return "unhealthy", ["the audit log cannot be written, so no call can run"]
         servers = self.manager.status()
@@ -502,6 +532,56 @@ class Gateway:
             max_doc_chars=self.config.limits.max_description_chars + 500,
         )
 
+    async def _warm_up(self, tg: anyio.abc.TaskGroup) -> None:
+        """Index, servers, registry; then the tasks that keep them current."""
+        # The model loads while the servers connect (both take seconds).
+        self.index = await self._initial_index()
+        await anyio.to_thread.run_sync(preload_schema_check)
+        await self.manager.wait_first_attempts()
+        await self.refresh()
+        if isinstance(self.index, LexicalIndex) and self.config.search.allow_download:
+            tg.start_soon(self._load_model_in_background)
+        tg.start_soon(self._reindex_on_change)
+        self._warm.set()
+        if self._background_start:
+            self._announce_start()
+
+    def _announce_start(self) -> None:
+        self.audit.try_write(
+            "gateway.start",
+            run_id=RUN_ID,
+            servers=[s.name for s in self.config.enabled_servers],
+            tools=len(self._visible),
+            policy_rules=len(self.loaded.policies.rules),
+            policy_mode=self.config.policy.mode,
+        )
+        if self._background_start:
+            log.info(
+                "mcp-gateway-guard: ready, %d tools from %d server(s)",
+                len(self._visible),
+                sum(s.state == "ready" for s in self.manager.status()),
+            )
+
+    @property
+    def warm(self) -> bool:
+        """Whether startup has finished (always, once entered without background_start)."""
+        return self._warm.is_set()
+
+    async def wait_warm(self, limit: float | None = None) -> bool:
+        """Wait up to ``limit`` (default :data:`STARTUP_WAIT_SECONDS`) for startup.
+
+        Returns whether it finished. Requests that arrive early wait here, so an
+        agent's first search sees every server that connects in time."""
+        if self._warm.is_set():
+            return True
+        with anyio.move_on_after(STARTUP_WAIT_SECONDS if limit is None else limit):
+            await self._warm.wait()
+        return self._warm.is_set()
+
+    def starting_servers(self) -> list[str]:
+        """Servers that have not finished their first connection attempt yet."""
+        return [s.name for s in self.manager.status() if s.state == "starting"]
+
     async def _initial_index(self) -> ToolIndex | LexicalIndex:
         """Semantic search if the model loads from the cache; keyword search if not."""
         search = self.config.search
@@ -525,7 +605,7 @@ class Gateway:
             self.search_detail = "model not downloaded and search.allow_download is false"
             log.warning(
                 "search: the embedding model %s is not in %s and search.allow_download is "
-                "false, so search matches keywords only. Run `veto-mcp models download` "
+                "false, so search matches keywords only. Run `mcp-gateway-guard models download` "
                 "for semantic search.",
                 search.model,
                 model_cache_dir(),
@@ -670,7 +750,9 @@ class Gateway:
         token = correlation_id.set(cid)
         try:
             with self.telemetry.span(
-                "veto.search_tools", {"veto.correlation_id": cid}, server=True
+                "mcp_gateway_guard.search_tools",
+                {"mcp_gateway_guard.correlation_id": cid},
+                server=True,
             ):
                 return await self._search_tools(cid, query, limit)
         finally:
@@ -680,6 +762,12 @@ class Gateway:
         search = self.config.search
         query = clean_text(query)[: self.config.limits.max_query_chars]
         limit = max(1, min(limit or search.default_limit, search.max_limit))
+        if not await self.wait_warm() and self.index is None:
+            return SearchToolsResult(
+                tools=[],
+                message="The gateway is still starting up (loading its search index). "
+                "Try the same search again in a few seconds.",
+            )
         await self.refresh()
         engine = self.policy.engine
         # Search never offers a tool the policy denies whatever its arguments
@@ -728,7 +816,7 @@ class Gateway:
         elif not self.config.servers:
             message = (
                 "No tools are configured yet. The user can add MCP servers by running "
-                "`veto-mcp init` in a terminal."
+                "`mcp-gateway-guard init` in a terminal."
             )
         elif not self._visible:
             message = "No tools are available right now (no downstream server is connected)."
@@ -742,6 +830,12 @@ class Gateway:
             message = (
                 "No tool matched this request well enough. Rephrase it, or ask the user; "
                 "the tool you need may not exist or may not be allowed."
+            )
+        starting = self.starting_servers() if not self.warm else []
+        if starting:
+            message += (
+                f" Still connecting: {', '.join(starting)}; their tools are not searchable "
+                "yet, so search again shortly if nothing here fits."
             )
         self.metrics.record_search()
         self.telemetry.record_search(self.search_mode, result.took_ms, len(tools))
@@ -777,9 +871,12 @@ class Gateway:
         self._inflight += 1
         if self._inflight == 1:
             self._idle = anyio.Event()
-        attrs = {"veto.correlation_id": cid, "veto.tool": clean_text(shown, MAX_TOOL_NAME)}
+        attrs = {
+            "mcp_gateway_guard.correlation_id": cid,
+            "mcp_gateway_guard.tool": clean_text(shown, MAX_TOOL_NAME),
+        }
         try:
-            with self.telemetry.span("veto.call_tool", attrs, server=True) as span:
+            with self.telemetry.span("mcp_gateway_guard.call_tool", attrs, server=True) as span:
                 ids = current_trace_ids() if self.telemetry.enabled else None
                 if ids is not None:
                     record["trace_id"] = ids[0]
@@ -789,6 +886,8 @@ class Gateway:
                             "shutting_down",
                             "Not run: the gateway is shutting down. Try again in a moment.",
                         )
+                    if not self._warm.is_set():
+                        await self.wait_warm()  # then on with whatever is ready
                     result = await self._pipeline(tool, arguments, ctx, cid, record)
                 except _Denied as denied:
                     record["status"] = denied.status
@@ -897,13 +996,15 @@ class Gateway:
             if mode == "dry-run":
                 record["status"] = "dry_run"
                 return _error_result(self._dry_run_text(tool, decision), cid, "dry_run")
-            return await self._forward_logged(tool, arguments, decision, cid, record)
+            return await self._forward_logged(tool, arguments, decision, cid, record, ctx=ctx)
 
         if decision.denied:
             raise _Denied("denied", self._denial_text(tool, decision))
 
         if needs_answer:
-            with self.telemetry.span("veto.approval", {"veto.rule": decision.rule}):
+            with self.telemetry.span(
+                "mcp_gateway_guard.approval", {"mcp_gateway_guard.rule": decision.rule}
+            ):
                 outcome = await self._approve(
                     tool=tool,
                     arguments=arguments,
@@ -925,7 +1026,7 @@ class Gateway:
                     "stale": "approval_stale",
                 }.get(outcome.detail, "approval_rejected")  # type: ignore[assignment]
                 raise _Denied(status, self._not_approved_text(tool, outcome))
-        return await self._forward_logged(tool, arguments, decision, cid, record)
+        return await self._forward_logged(tool, arguments, decision, cid, record, ctx=ctx)
 
     def _consume_state(self, ctx: CallContext, tool: str, arguments: Mapping[str, Any]) -> None:
         self.elicitations.resume(
@@ -993,6 +1094,8 @@ class Gateway:
         decision: PolicyDecision,
         cid: str,
         record: dict[str, Any],
+        *,
+        ctx: CallContext,
     ) -> mcp_types.CallToolResult:
         """Steps 6 and 7: the ``forward`` audit entry (or a denial), then the call."""
         try:
@@ -1004,7 +1107,7 @@ class Gateway:
                 "audit_unavailable", "Denied: the audit log cannot be written, so nothing runs."
             ) from None
 
-        raw = await self._forward(tool, arguments)
+        raw = await self._forward(tool, arguments, ctx.progress)
         rule = self.policy.engine.rule_for(tool)
         policy = ResultPolicy.build(
             rule.result if rule is not None else None,
@@ -1192,10 +1295,14 @@ class Gateway:
         approved = elicitation_approved(answer)
         return ApprovalOutcome(approved, "elicitation", "approved" if approved else "rejected")
 
-    async def _forward(self, tool: str, arguments: dict[str, Any]) -> mcp_types.CallToolResult:
+    async def _forward(
+        self, tool: str, arguments: dict[str, Any], progress: ProgressFnT | None = None
+    ) -> mcp_types.CallToolResult:
         try:
-            with self.telemetry.span("veto.downstream.call", {"veto.tool": tool}):
-                return await self.manager.call_tool(tool, arguments)
+            with self.telemetry.span(
+                "mcp_gateway_guard.downstream.call", {"mcp_gateway_guard.tool": tool}
+            ):
+                return await self.manager.call_tool(tool, arguments, progress=progress)
         except ToolNotFoundError:
             raise _Denied("not_found", f"{tool} is no longer available downstream.") from None
         except ServerUnavailableError as exc:
@@ -1259,8 +1366,8 @@ class Gateway:
     def build_server(self) -> MCPServer:
         gateway = self
         search = self.config.search
-        server: MCPServer = MCPServer(
-            name="mcp-gateway", version=__version__, instructions=INSTRUCTIONS
+        server: MCPServer = GatewayMCPServer(
+            self, name="mcp-gateway", version=__version__, instructions=INSTRUCTIONS
         )
 
         async def search_tools(query: str, limit: int | None = None) -> SearchToolsResult:
@@ -1319,6 +1426,74 @@ class Gateway:
         return server
 
 
+class GatewayMCPServer(MCPServer[Any]):
+    """The SDK's server, with the downstream resources and prompts added to its own.
+
+    Reads of ``mcp-gateway-guard://<server>/...`` URIs and gets of ``<server>.<prompt>``
+    prompts go through :class:`~mcp_gateway.passthrough.Passthrough` (policy,
+    cleaning, audit); everything else is the SDK's own handling (the gateway's
+    ``gateway://status`` resource).
+    """
+
+    def __init__(self, gateway: Gateway, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._gateway = gateway
+
+    async def list_resources(self) -> list[mcp_types.Resource]:
+        return [*await super().list_resources(), *await self._gateway.passthrough.list_resources()]
+
+    async def list_resource_templates(self) -> list[mcp_types.ResourceTemplate]:
+        own = await super().list_resource_templates()
+        return [*own, *await self._gateway.passthrough.list_resource_templates()]
+
+    async def read_resource(self, uri: Any, context: Context[Any, Any] | None = None) -> Any:
+        text = str(uri)
+        if not text.startswith(SCHEME):
+            return await super().read_resource(uri, context)
+        try:
+            result = await self._gateway.passthrough.read_resource(text, _session_of(context))
+        except PassthroughError as exc:
+            raise exc.to_mcp() from None
+        out = []
+        for item in result.contents:
+            if isinstance(item, mcp_types.TextResourceContents):
+                out.append(ReadResourceContents(content=item.text, mime_type=item.mime_type))
+            else:
+                blob = base64.b64decode(item.blob)
+                out.append(ReadResourceContents(content=blob, mime_type=item.mime_type))
+        return out
+
+    async def list_prompts(self) -> list[mcp_types.Prompt]:
+        return [*await super().list_prompts(), *await self._gateway.passthrough.list_prompts()]
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        context: Context[Any, Any] | None = None,
+    ) -> mcp_types.GetPromptResult | mcp_types.InputRequiredResult:
+        if "." not in name:  # the gateway has no prompts of its own
+            raise MCPError(
+                code=INVALID_PARAMS,
+                message=f"Unknown prompt {name[:200]!r}: gateway prompt names look like "
+                "<server>.<prompt>; list prompts to see them.",
+            )
+        try:
+            return await self._gateway.passthrough.get_prompt(name, arguments, _session_of(context))
+        except PassthroughError as exc:
+            raise exc.to_mcp() from None
+
+
+def _session_of(ctx: Context[Any, Any] | None) -> str:
+    """:func:`_session_key`, or ``unknown`` outside a request (direct calls in tests)."""
+    if ctx is None:
+        return "unknown"
+    try:
+        return _session_key(ctx)
+    except (AttributeError, ValueError, LookupError):
+        return "unknown"
+
+
 def _session_key(ctx: Context) -> str:
     """A key that is stable for one client, for per-session rate limits and approvals.
 
@@ -1351,6 +1526,13 @@ def _call_context(ctx: Context) -> CallContext:
             message=message, requested_schema=schema, related_request_id=rc.request_id
         )
 
+    async def relay_progress(progress: float, total: float | None, message: str | None) -> None:
+        # Progress is a courtesy: a client that went away must not fail the call.
+        try:
+            await ctx.report_progress(progress, total, message)
+        except Exception:
+            log.debug("could not relay a progress notification", exc_info=True)
+
     return CallContext(
         session=_session_key(ctx),
         protocol_version=ctx.protocol_version,
@@ -1358,6 +1540,7 @@ def _call_context(ctx: Context) -> CallContext:
         request_state=ctx.request_state,
         input_responses=ctx.input_responses,
         elicit=elicit,
+        progress=relay_progress,
     )
 
 
@@ -1428,14 +1611,6 @@ def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = 
     )
 
 
-class _Uvicorn(uvicorn.Server):
-    """uvicorn without its own signal handlers (see :mod:`mcp_gateway.shutdown`)."""
-
-    @contextlib.contextmanager
-    def capture_signals(self) -> Iterator[None]:
-        yield
-
-
 def _require_free_port(host: str, port: int) -> None:
     """Raise ``OSError`` with a readable message if ``host:port`` cannot be bound."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -1467,16 +1642,17 @@ async def run(
         # Before anything is started: uvicorn reports a busy port by exiting from
         # inside the task group, which surfaces as nested exception groups.
         _require_free_port(serve.host, serve.port)
+    gateway_options.setdefault("background_start", True)
     async with Gateway(loaded, **gateway_options) as gateway, stop:
         server = gateway.build_server()
         log.info(
-            "veto-mcp %s: serving %d tools over %s (run id %s)",
+            "mcp-gateway-guard %s: serving over %s (run id %s)%s",
             __version__,
-            len(gateway.visible_tools()),
             serve.transport,
             RUN_ID,
+            "" if gateway.warm else "; downstream servers are connecting in the background",
         )
-        http: _Uvicorn | None = None
+        http: uvicorn.Server | None = None
         http_done = anyio.Event()
         async with anyio.create_task_group() as tg:
             if serve.transport == "stdio":
@@ -1487,7 +1663,9 @@ async def run(
 
                 tg.start_soon(serve_stdio)
             else:
-                http = _Uvicorn(
+                import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
+
+                http = quiet_uvicorn(
                     uvicorn.Config(
                         http_app(server, serve, gateway),
                         host=serve.host,
@@ -1497,9 +1675,9 @@ async def run(
                         timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
                     )
                 )
-                log.info("veto-mcp: listening on http://%s:%d/mcp", serve.host, serve.port)
+                log.info("mcp-gateway-guard: listening on http://%s:%d/mcp", serve.host, serve.port)
 
-                async def serve_http(server_: _Uvicorn) -> None:
+                async def serve_http(server_: uvicorn.Server) -> None:
                     try:
                         await server_.serve()
                     finally:
@@ -1509,7 +1687,7 @@ async def run(
                 tg.start_soon(serve_http, http)
             await stop.requested.wait()
             gateway.stop_reason = stop.reason
-            log.info("veto-mcp: stopping (%s)", stop.reason)
+            log.info("mcp-gateway-guard: stopping (%s)", stop.reason)
             if stop.reason != "client disconnected":
                 await gateway.drain(serve.shutdown_grace_seconds, stop.forced)
             if http is not None and not http_done.is_set():

@@ -23,8 +23,8 @@ a denial that names the rule.
 
 ## The quick way
 
-`veto-mcp init` imports your existing servers and rewrites each client's
-config for you; `veto-mcp install --client <name>` adds the gateway to one
+`mcp-gateway-guard init` imports your existing servers and rewrites each client's
+config for you; `mcp-gateway-guard install --client <name>` adds the gateway to one
 client (`--print` shows the snippet instead). See [setup.md](setup.md). The
 sections below are the manual equivalents.
 
@@ -33,11 +33,17 @@ sections below are the manual equivalents.
 From the project folder (use the absolute path of the project's interpreter):
 
 ```bash
-claude mcp add mcp-gateway -- /absolute/path/to/mcp-gateway/.venv/bin/python -m mcp_gateway
+claude mcp add-json mcp-gateway '{"type":"stdio","command":"/absolute/path/to/mcp-gateway/.venv/bin/python","args":["-m","mcp_gateway"],"alwaysLoad":true}'
 ```
 
 Or commit a project-level `.mcp.json` (template:
 [`examples/configs/claude_code.mcp.json`](../examples/configs/claude_code.mcp.json)).
+
+Keep `"alwaysLoad": true` (`mcp-gateway-guard install --client claude-code` writes it).
+Without it, Claude Code hides MCP tools behind its own tool search and, in
+headless `claude -p`, starts answering before the gateway has connected: in
+the [real-agent trial](agent-trial.md) the agent then never saw
+`search_tools` and answered "I have no weather tool".
 Claude Code supports elicitation, so `approval.methods: [elicitation, web]`
 asks for approvals inside Claude Code.
 

@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
-# veto-mcp: container image (linux/amd64 and linux/arm64).
+# mcp-gateway-guard: container image (linux/amd64 and linux/arm64).
 #
-#   docker build -t veto-mcp .
-#   docker run -i --rm -v "$PWD/config:/app/config:ro" -v "$PWD/logs:/app/logs" veto-mcp
-#   docker run --rm veto-mcp --check --json
+#   docker build -t mcp-gateway-guard .
+#   docker run -i --rm -v "$PWD/config:/app/config:ro" -v "$PWD/logs:/app/logs" mcp-gateway-guard
+#   docker run --rm mcp-gateway-guard --check --json
 #
 # What is installed is exactly uv.lock (hash-checked), without the dev tools:
 # the runtime dependencies plus the `otel` extra, so OpenTelemetry export can
@@ -35,7 +35,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-install-project --no-editable --extra otel
 COPY src ./src
 RUN uv sync --locked --no-editable --extra otel \
- && /opt/venv/bin/veto-mcp --version
+ && /opt/venv/bin/mcp-gateway-guard --version
 # Bake the model into the image (and nothing else from the network at runtime).
 RUN FASTEMBED_CACHE_PATH=/opt/models /opt/venv/bin/python -c \
     "from pathlib import Path; from mcp_gateway.index import FastEmbedEmbedder; \
@@ -44,7 +44,7 @@ FastEmbedEmbedder('BAAI/bge-base-en-v1.5', Path('/opt/models'), allow_download=T
 FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 ARG VERSION=dev
 ARG REVISION=unknown
-LABEL org.opencontainers.image.title="veto-mcp" \
+LABEL org.opencontainers.image.title="mcp-gateway-guard" \
       org.opencontainers.image.description="Local MCP security gateway: tool search, default-deny policy firewall, approvals, audit log" \
       org.opencontainers.image.source="https://github.com/vinayak533/mcp-gateway" \
       org.opencontainers.image.licenses="MIT" \
@@ -64,4 +64,4 @@ COPY --chown=root:root examples ./examples
 RUN mkdir -p logs .cache/examples && chown gateway:gateway logs .cache/examples
 USER gateway
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["veto-mcp"]
+ENTRYPOINT ["mcp-gateway-guard"]

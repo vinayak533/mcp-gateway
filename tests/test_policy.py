@@ -1,4 +1,4 @@
-"""Phase 7: the policy engine, its rules, and a corpus of bypass attempts.
+"""The policy engine, its rules, and a corpus of bypass attempts.
 
 Exit check: every bypass attempt below is denied, and a tool with no rule is blocked.
 """
@@ -496,3 +496,87 @@ def test_shipped_policy_blocks_writes_and_unknown_tools() -> None:
     assert engine.evaluate("sqlite.run_query", {"sql": "SELECT 1"}).allowed
     assert engine.evaluate("sqlite.add_note", {}).decision == "require_approval"
     assert engine.evaluate("unknown.tool", {}).denied
+
+
+# --------------------------------------------------------------------------- #
+# Path rule: denied_names (secrets inside an allowed folder)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def project_with_secrets(tmp_path: Path) -> tuple[Path, PathRule]:
+    root = tmp_path / "project"
+    (root / ".git").mkdir(parents=True)
+    (root / ".git" / "config").write_text("[remote]", encoding="utf-8")
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("print()", encoding="utf-8")
+    (root / ".env").write_text("DB_PASSWORD=x", encoding="utf-8")
+    (root / "deploy").mkdir()
+    (root / "deploy" / "server.PEM").write_text("key", encoding="utf-8")
+    rule = PathRule(allowed_dirs=[root], denied_names=[".env", ".env.*", "*.pem", ".git"])
+    return root, rule
+
+
+@pytest.mark.parametrize(
+    "value",
+    [".env", "./.env", ".ENV", ".env.local", ".git", ".git/config", "deploy/server.PEM"],
+)
+def test_denied_names_are_refused(project_with_secrets: tuple[Path, PathRule], value: str) -> None:
+    _, rule = project_with_secrets
+    problem = check_path(rule, value)
+    assert problem is not None
+    assert "off-limits" in problem
+
+
+@pytest.mark.parametrize("value", [".", "src", "src/app.py", "deploy", "envoy.txt", "my.env.txt"])
+def test_other_names_stay_allowed(project_with_secrets: tuple[Path, PathRule], value: str) -> None:
+    _, rule = project_with_secrets
+    assert check_path(rule, value) is None
+
+
+def test_denied_names_apply_to_absolute_paths(project_with_secrets: tuple[Path, PathRule]) -> None:
+    root, rule = project_with_secrets
+    assert check_path(rule, str(root / ".env")) is not None
+    assert check_path(rule, str(root / "src" / "app.py")) is None
+
+
+def test_denied_names_ignore_folders_above_the_allowed_one(tmp_path: Path) -> None:
+    """A project that lives under a folder named like a secret is still usable."""
+    root = tmp_path / ".git" / "project"
+    root.mkdir(parents=True)
+    (root / "a.txt").write_text("a", encoding="utf-8")
+    rule = PathRule(allowed_dirs=[root], denied_names=[".git"])
+    assert check_path(rule, "a.txt") is None
+    assert check_path(rule, str(root / "a.txt")) is None
+
+
+def test_a_symlink_to_a_secret_is_refused(project_with_secrets: tuple[Path, PathRule]) -> None:
+    root, rule = project_with_secrets
+    _symlink(root / "notes.txt", root / ".env")
+    assert check_path(rule, "notes.txt") is not None
+
+
+@pytest.mark.parametrize("pattern", ["a/b", "..\\x", "  "])
+def test_denied_names_are_single_names(tmp_path: Path, pattern: str) -> None:
+    with pytest.raises(ValueError, match="denied name"):
+        PathRule(allowed_dirs=[tmp_path], denied_names=[pattern])
+
+
+def test_filesystem_template_keeps_secrets_out(tmp_path: Path) -> None:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    project = tmp_path / "app"
+    project.mkdir()
+    (project / ".env").write_text("STRIPE_KEY=sk_live_x", encoding="utf-8")
+    (project / "README.md").write_text("hi", encoding="utf-8")
+    text = templates.document("fs", templates.FILESYSTEM, project)
+    import yaml  # noqa: PLC0415
+
+    engine = PolicyEngine(
+        PolicyConfig.model_validate(yaml.safe_load(text), context={"base_dir": project})
+    )
+    read = "fs.read_text_file"
+    assert engine.evaluate(read, {"path": str(project / "README.md")}).decision == "allow"
+    denied = engine.evaluate(read, {"path": str(project / ".env")})
+    assert denied.decision == "deny"
+    assert "off-limits" in denied.reason
+    edit = engine.evaluate("fs.write_file", {"path": str(project / ".env"), "content": "x"})
+    assert edit.decision == "deny"

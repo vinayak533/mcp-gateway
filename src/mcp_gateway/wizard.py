@@ -1,4 +1,4 @@
-"""``veto-mcp init``, ``install`` and ``undo``: set the gateway up from existing clients.
+"""``mcp-gateway-guard init``, ``install`` and ``undo``: set the gateway up from existing clients.
 
 ``init`` reads the MCP servers every installed client already has
 (:mod:`mcp_gateway.clients`), writes them into ``gateway.yaml``, writes a
@@ -132,10 +132,11 @@ def gateway_yaml(
     when = when or datetime.now(UTC)
     sources = sorted({f"{s.source.label}: {s.source.path}" for s in servers})
     head = [
-        f"veto-mcp gateway configuration, written by `veto-mcp init` on {when:%Y-%m-%d}.",
+        "mcp-gateway-guard gateway configuration, "
+        f"written by `mcp-gateway-guard init` on {when:%Y-%m-%d}.",
         "",
         "Only `servers` is needed; everything else has a safe default (see",
-        "docs/configuration.md). `veto-mcp doctor` checks this file and each server.",
+        "docs/configuration.md). `mcp-gateway-guard doctor` checks this file and each server.",
     ]
     if sources:
         head += ["", "Imported from:", *(f"  {s}" for s in sources)]
@@ -236,7 +237,7 @@ def policy_yaml(
     when = when or datetime.now(UTC)
     text = _comment(
         [
-            f"Starter policy written by `veto-mcp init` on {when:%Y-%m-%d}.",
+            f"Starter policy written by `mcp-gateway-guard init` on {when:%Y-%m-%d}.",
             "",
             "Anything without a rule is denied. Every imported server starts at",
             "require_approval: each call waits for your yes. When you trust a tool,",
@@ -470,17 +471,18 @@ def init(console: Console, options: InitOptions, env: Mapping[str, str] | None =
     console.say("Next:")
     if rewritten:
         console.say("  - restart the client(s) above so they pick up the change")
-        console.say("  - `veto-mcp undo` puts the client configs back")
+        console.say("  - `mcp-gateway-guard undo` puts the client configs back")
     else:
-        console.say("  - `veto-mcp install --client <name>` adds the gateway to a client")
+        console.say("  - `mcp-gateway-guard install --client <name>` adds the gateway to a client")
     untemplated = "every tool" if not chosen_templates else "every server without a template"
     console.say(
         f"  - review {policy_path if separate else gateway_path}: {untemplated} needs approval"
     )
     console.say(
-        "  - `veto-mcp policy explain <server>.<tool> key=value` shows how a call is decided"
+        "  - `mcp-gateway-guard policy explain <server>.<tool> key=value` "
+        "shows how a call is decided"
     )
-    console.say("  - `veto-mcp doctor` checks everything, including each server's startup")
+    console.say("  - `mcp-gateway-guard doctor` checks everything, including each server's startup")
     return 0
 
 
@@ -517,8 +519,8 @@ def _offer_rewrite(
     for config in chosen:
         lost = [s.name for s in skipped if s.source == config]
         question = (
-            f"Make veto-mcp the only MCP server in {config.label} ({config.path})? "
-            "The original is backed up; `veto-mcp undo` restores it."
+            f"Make mcp-gateway-guard the only MCP server in {config.label} ({config.path})? "
+            "The original is backed up; `mcp-gateway-guard undo` restores it."
         )
         if lost:
             question = (
@@ -574,16 +576,18 @@ def install(console: Console, options: InstallOptions, env: Mapping[str, str] | 
     verb = "updated" if clients.GATEWAY_ENTRY in servers else "added"
     console.say(f"{verb} {clients.GATEWAY_ENTRY} in {target.path} ({client.label})")
     if config_path is None:
-        console.say("  no gateway.yaml yet: the gateway runs with no servers until `veto-mcp init`")
+        console.say(
+            "  no gateway.yaml yet: the gateway runs with no servers until `mcp-gateway-guard init`"
+        )
     if others and not options.only:
         console.say(
             f"  ! {client.label} still has {len(others)} other server(s) ({', '.join(others)}) "
-            "that the agent can use without the gateway. `veto-mcp init` imports them; "
+            "that the agent can use without the gateway. `mcp-gateway-guard init` imports them; "
             "`--only` removes them from this file."
         )
     elif others:
         console.say(f"  removed {', '.join(others)} from {target.path} (kept in the backup)")
-    console.say(f"  restart {client.label}; `veto-mcp undo` reverts this")
+    console.say(f"  restart {client.label}; `mcp-gateway-guard undo` reverts this")
     return 0
 
 
@@ -602,12 +606,14 @@ def undo(console: Console, list_only: bool = False, env: Mapping[str, str] | Non
         return 0
     pending = [m for m in recorded if not m.undone and m.changes]
     if not pending:
-        console.say("Nothing to undo: no client config has been changed by veto-mcp.")
+        console.say("Nothing to undo: no client config has been changed by mcp-gateway-guard.")
         return 0
     latest = pending[0]
     for line in clients.undo(latest):
         console.say(line)
-    console.say(f"Undid `veto-mcp {latest.command}` from {latest.created}. Restart the client(s).")
+    console.say(
+        f"Undid `mcp-gateway-guard {latest.command}` from {latest.created}. Restart the client(s)."
+    )
     remaining = len(pending) - 1
     if remaining:
         console.say(f"{remaining} earlier change(s) can still be undone (run undo again).")

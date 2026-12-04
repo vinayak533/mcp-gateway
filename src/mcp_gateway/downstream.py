@@ -33,11 +33,11 @@ import logging
 import math
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar
 
 import anyio
 import anyio.abc
@@ -47,17 +47,28 @@ import mcp_types
 from mcp import Client, MCPError, StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.client.subscriptions import ListenNotSupportedError, SubscriptionLost
+from mcp.shared.dispatcher import ProgressFnT
 from mcp.shared.message import SessionMessage
 from mcp_types.jsonrpc import CONNECTION_CLOSED, REQUEST_TIMEOUT
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_gateway import __version__
-from mcp_gateway.config import GatewayConfig, HttpServerConfig, StdioServerConfig
+from mcp_gateway.config import (
+    GatewayConfig,
+    HttpServerConfig,
+    StdioServerConfig,
+    launches_package,
+)
 
 log = logging.getLogger(__name__)
 
 SEPARATOR = "."
 MAX_TOOL_PAGES = 100
+MAX_LIST_PAGES = 20
+"""Pages of resources/list, resources/templates/list or prompts/list read per listing."""
+MAX_LISTED = 1000
+"""Resources, templates or prompts kept per server per listing."""
+T = TypeVar("T")
 HTTP_CONNECT_TIMEOUT = 30.0
 HTTP_STREAM_READ_TIMEOUT = 300.0
 
@@ -246,6 +257,26 @@ def _describe_exc(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+NPX_CACHE_HINT = (
+    " (the launcher exited before the server answered; its own error is in the output "
+    "above. If npm said ENOENT for a package.json under _npx, an earlier download was "
+    "interrupted and left a broken folder: delete the _npx folder inside npm's cache "
+    "(`npm config get cache` shows where; `npm cache clean` does not touch it) and npm "
+    "downloads the server again)"
+)
+
+
+def _startup_hint(config: ServerConfig, reason: str) -> str:
+    """Add what to do when a package runner (npx, uvx, ...) dies before the handshake."""
+    if (
+        isinstance(config, StdioServerConfig)
+        and "Connection closed" in reason
+        and launches_package(config.command, config.args)
+    ):
+        return reason + NPX_CACHE_HINT
+    return reason
+
+
 def _pass_results_through(client: Client) -> None:
     """Turn off the SDK's check of results against the server's own output schema.
 
@@ -285,6 +316,7 @@ class DownstreamServer:
         self._state_since = time.time()
         self._last_error_at: float | None = None
         self._client: Client | None = None
+        self._capabilities: mcp_types.ServerCapabilities | None = None
         self._tools: dict[str, mcp_types.Tool] = {}
         self._state: ServerState = "stopped"
         self._restarts = 0
@@ -312,6 +344,13 @@ class DownstreamServer:
 
     def has_tool(self, tool: str) -> bool:
         return tool in self._tools
+
+    def offers(self, kind: Literal["resources", "prompts"]) -> bool:
+        """Whether the connected server announced ``resources`` or ``prompts``."""
+        caps = self._capabilities
+        if caps is None:
+            return False
+        return (caps.resources if kind == "resources" else caps.prompts) is not None
 
     async def recheck_tools(self) -> None:
         """Ask the server for its tools now, instead of waiting for the next probe.
@@ -356,12 +395,20 @@ class DownstreamServer:
     async def wait_first_attempt(self) -> None:
         await self._first_attempt_done.wait()
 
+    @property
+    def first_attempt_done(self) -> bool:
+        return self._first_attempt_done.is_set()
+
     def stop(self) -> None:
         self._stop.set()
 
     # -- calls -------------------------------------------------------------- #
     async def call_tool(
-        self, tool: str, arguments: Mapping[str, Any] | None, timeout_seconds: float | None = None
+        self,
+        tool: str,
+        arguments: Mapping[str, Any] | None,
+        timeout_seconds: float | None = None,
+        progress: ProgressFnT | None = None,
     ) -> mcp_types.CallToolResult:
         client = self._client
         if client is None or self._state != "ready":
@@ -372,7 +419,10 @@ class DownstreamServer:
         try:
             with anyio.fail_after(limit):
                 return await client.call_tool(
-                    tool, dict(arguments or {}), read_timeout_seconds=limit
+                    tool,
+                    dict(arguments or {}),
+                    read_timeout_seconds=limit,
+                    progress_callback=progress,
                 )
         except TimeoutError:
             raise DownstreamTimeoutError(
@@ -392,6 +442,85 @@ class DownstreamServer:
                 f"{qualify(self.name, tool)} failed: {exc.message}", exc.code
             ) from None
 
+    # -- resources and prompts --------------------------------------------- #
+    async def _request(self, what: str, send: Callable[[Client], Awaitable[T]], limit: float) -> T:
+        """One request on the live session, with :meth:`call_tool`'s error mapping."""
+        client = self._client
+        if client is None or self._state != "ready":
+            raise ServerUnavailableError(f"server {self.name!r} is not available ({self._state})")
+        try:
+            with anyio.fail_after(limit):
+                return await send(client)
+        except TimeoutError:
+            raise DownstreamTimeoutError(f"{self.name}: {what} took over {limit:g}s") from None
+        except MCPError as exc:
+            if exc.code == CONNECTION_CLOSED:
+                self._signal_lost(f"connection closed during {what}")
+                raise ServerUnavailableError(
+                    f"server {self.name!r} disconnected during {what}"
+                ) from None
+            if exc.code == REQUEST_TIMEOUT:
+                raise DownstreamTimeoutError(f"{self.name}: {what} timed out") from None
+            raise DownstreamProtocolError(
+                f"{self.name}: {what} failed: {exc.message}", exc.code
+            ) from None
+
+    async def _pages(
+        self,
+        what: str,
+        fetch: Callable[[Client, str | None], Awaitable[tuple[list[T], str | None]]],
+    ) -> list[T]:
+        async def send(client: Client) -> list[T]:
+            items: list[T] = []
+            cursor: str | None = None
+            for _ in range(MAX_LIST_PAGES):
+                page, cursor = await fetch(client, cursor)
+                items.extend(page)
+                if not cursor or len(items) >= MAX_LISTED:
+                    break
+            return items[:MAX_LISTED]
+
+        return await self._request(what, send, self.config.timeouts.list_tools_seconds)
+
+    async def list_resources(self) -> list[mcp_types.Resource]:
+        async def fetch(
+            c: Client, cursor: str | None
+        ) -> tuple[list[mcp_types.Resource], str | None]:
+            page = await c.list_resources(cursor=cursor, cache_mode="bypass")
+            return list(page.resources), page.next_cursor
+
+        return await self._pages("resources/list", fetch)
+
+    async def list_resource_templates(self) -> list[mcp_types.ResourceTemplate]:
+        async def fetch(
+            c: Client, cursor: str | None
+        ) -> tuple[list[mcp_types.ResourceTemplate], str | None]:
+            page = await c.list_resource_templates(cursor=cursor, cache_mode="bypass")
+            return list(page.resource_templates), page.next_cursor
+
+        return await self._pages("resources/templates/list", fetch)
+
+    async def list_prompts(self) -> list[mcp_types.Prompt]:
+        async def fetch(c: Client, cursor: str | None) -> tuple[list[mcp_types.Prompt], str | None]:
+            page = await c.list_prompts(cursor=cursor, cache_mode="bypass")
+            return list(page.prompts), page.next_cursor
+
+        return await self._pages("prompts/list", fetch)
+
+    async def read_resource(self, uri: str) -> mcp_types.ReadResourceResult:
+        return await self._request(
+            "resources/read",
+            lambda c: c.read_resource(uri, cache_mode="bypass"),
+            self.config.timeouts.call_seconds,
+        )
+
+    async def get_prompt(self, name: str, arguments: dict[str, str]) -> mcp_types.GetPromptResult:
+        return await self._request(
+            "prompts/get",
+            lambda c: c.get_prompt(name, arguments or None),
+            self.config.timeouts.call_seconds,
+        )
+
     # -- supervisor --------------------------------------------------------- #
     async def run(self) -> None:
         """Connect, serve, and restart with backoff until :meth:`stop` (or give up)."""
@@ -404,12 +533,13 @@ class DownstreamServer:
                 try:
                     await self._attempt()
                 except Exception as exc:
-                    reason = _describe_exc(exc)
+                    reason = _startup_hint(self.config, _describe_exc(exc))
                 else:
                     reason = self._lost_reason or "connection closed"
                 finally:
                     had_tools = bool(self._tools)
                     self._client, self._tools, self._protocol = None, {}, None
+                    self._capabilities = None
                     self._first_attempt_done.set()
                     if had_tools:
                         self._notify_tools_changed()
@@ -490,6 +620,7 @@ class DownstreamServer:
 
                 self._client, self._tools = client, tools
                 self._protocol = client.protocol_version
+                self._capabilities = client.server_capabilities
                 self._last_error = None
                 self._failures = 0
                 log.info(
@@ -655,6 +786,10 @@ class DownstreamManager:
         }
         self._stack: AsyncExitStack | None = None
         self._tg: anyio.abc.TaskGroup | None = None
+        self._settled_logged = False
+        self.wait_on_enter = True
+        """Entering waits for every server's first attempt. The gateway turns this off
+        to answer its MCP client at once while the servers connect."""
         self.generation = 0
         """Incremented whenever any server's tool list changes (cheap staleness check)."""
 
@@ -664,9 +799,21 @@ class DownstreamManager:
             stack.callback(self._stop_all)  # runs before the task group joins
             for server in self._servers.values():
                 self._tg.start_soon(server.run, name=f"downstream:{server.name}")
-            for server in self._servers.values():
-                await server.wait_first_attempt()
+            if self.wait_on_enter:
+                await self.wait_first_attempts()
             self._stack = stack.pop_all()
+        return self
+
+    async def wait_first_attempts(self) -> None:
+        """Until every server has connected once or failed its first attempt.
+
+        Each first attempt is bounded by that server's ``connect_seconds``. Logs
+        the outcome once."""
+        for server in self._servers.values():
+            await server.wait_first_attempt()
+        if self._settled_logged:
+            return
+        self._settled_logged = True
         ready = [s.name for s in self._servers.values() if s.state == "ready"]
         log.info(
             "downstream: %d/%d servers ready (%s), %d tools",
@@ -675,7 +822,11 @@ class DownstreamManager:
             ", ".join(ready) or "none",
             len(self.tools()),
         )
-        return self
+
+    @property
+    def settled(self) -> bool:
+        """Whether every server has had its first attempt (see :meth:`wait_first_attempts`)."""
+        return all(s.first_attempt_done for s in self._servers.values())
 
     async def __aexit__(
         self,
@@ -732,12 +883,14 @@ class DownstreamManager:
         arguments: Mapping[str, Any] | None = None,
         *,
         timeout_seconds: float | None = None,
+        progress: ProgressFnT | None = None,
     ) -> mcp_types.CallToolResult:
-        """Forward a call to ``<server>.<tool>``.
+        """Forward a call to ``<server>.<tool>``; ``progress`` receives the server's
+        progress notifications for it.
 
         Raises :class:`ToolNotFoundError`, :class:`ServerUnavailableError`,
         :class:`DownstreamTimeoutError` or :class:`DownstreamProtocolError`.
         A tool that runs and fails returns a result with ``is_error=True``.
         """
         server_name, tool = split_qualified(qualified_name)
-        return await self.server(server_name).call_tool(tool, arguments, timeout_seconds)
+        return await self.server(server_name).call_tool(tool, arguments, timeout_seconds, progress)

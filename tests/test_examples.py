@@ -1,4 +1,4 @@
-"""Phase 2: the example downstream servers behave as documented.
+"""The example downstream servers behave as documented.
 
 These run each server in-process through the SDK client (fast, no
 subprocess). tests/test_downstream.py runs them as real stdio subprocesses.

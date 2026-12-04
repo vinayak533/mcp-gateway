@@ -1,13 +1,13 @@
 {
-  "name": "veto-mcp",
+  "name": "mcp-gateway-guard",
   "version": "0.1.0",
-  "description": "Launcher for the veto-mcp MCP security gateway (a Python package): runs it with uvx or pipx.",
+  "description": "Launcher for the mcp-gateway-guard MCP security gateway (a Python package): runs it with uvx or pipx.",
   "license": "MIT",
   "bin": {
-    "veto-mcp": "bin/veto-mcp.js"
+    "mcp-gateway-guard": "bin/mcp-gateway-guard.js"
   },
   "files": [
-    "bin/veto-mcp.js",
+    "bin/mcp-gateway-guard.js",
     "README.md"
   ],
   "engines": {
@@ -23,6 +23,6 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vinayak533/mcp-gateway.git",
-    "directory": "npm/veto-mcp"
+    "directory": "npm/mcp-gateway-guard"
   }
 }

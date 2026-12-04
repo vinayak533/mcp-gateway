@@ -171,10 +171,31 @@ class PathRule(_Strict):
         ),
     )
 
+    denied_names: Annotated[list[str], Field(min_length=1)] | None = Field(
+        None,
+        description=(
+            "Glob patterns (*, ?, [..]) for file or folder names that stay off-limits inside "
+            "the allowed dirs, e.g. ['.env', '.env.*', '*.pem', '.git']. Matched, ignoring "
+            "case, against every name on the way from the allowed dir to the file, after "
+            "symlinks are followed."
+        ),
+    )
+
     @field_validator("allowed_dirs")
     @classmethod
     def _resolve_dirs(cls, value: list[Path], info: ValidationInfo) -> list[Path]:
         return [_resolve(p, info) for p in value]
+
+    @field_validator("denied_names")
+    @classmethod
+    def _names_only(cls, value: list[str] | None) -> list[str] | None:
+        for pattern in value or []:
+            if not pattern.strip() or "/" in pattern or "\\" in pattern:
+                raise ValueError(
+                    f"{pattern!r}: a denied name is one file or folder name pattern, "
+                    "without '/' or '\\'"
+                )
+        return value
 
     @field_validator("relative_to")
     @classmethod
@@ -250,12 +271,75 @@ class ToolRule(_Strict):
         return self
 
 
+def _shorthand(value: object) -> object:
+    """``resources: allow`` means ``resources: {decision: allow}``."""
+    return {"decision": value} if isinstance(value, str) else value
+
+
+class ResourcePolicy(_Strict):
+    """Whether the agent may list and read this server's resources (default: deny)."""
+
+    decision: Literal["allow", "deny"] = "deny"
+    reason: str | None = Field(None, description="Shown in denials and the audit log.")
+    uris: Annotated[list[str], Field(min_length=1)] | None = Field(
+        None,
+        description=(
+            "Regular expressions; with this set, only resources whose own URI (as the "
+            "server names it) one of them matches in full are listed and readable."
+        ),
+    )
+    result: ResultRule | None = None
+
+    @field_validator("uris")
+    @classmethod
+    def _patterns_compile(cls, value: list[str] | None) -> list[str] | None:
+        for pattern in value or []:
+            problem = pattern_problem(pattern)
+            if problem:
+                raise ValueError(f"{pattern!r}: {problem}")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.decision == "deny" and (self.uris is not None or self.result is not None):
+            raise ValueError("a deny cannot have uris or result; they would never be used")
+        return self
+
+
+class PromptPolicy(_Strict):
+    """Whether the agent may list and get this server's prompts (default: deny)."""
+
+    decision: Literal["allow", "deny"] = "deny"
+    reason: str | None = Field(None, description="Shown in denials and the audit log.")
+    names: Annotated[list[str], Field(min_length=1)] | None = Field(
+        None, description="With this set, only these prompts (the server's own names)."
+    )
+    result: ResultRule | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.decision == "deny" and (self.names is not None or self.result is not None):
+            raise ValueError("a deny cannot have names or result; they would never be used")
+        return self
+
+
 class ServerPolicy(_Strict):
     """Facts about one downstream server that every rule for it shares."""
 
     sql_dialect: SqlDialect | None = Field(
         None, description="The database dialect every SQL rule of this server parses as."
     )
+    resources: ResourcePolicy | None = Field(
+        None, description="allow or deny (the default) its resources; see docs/policies.md."
+    )
+    prompts: PromptPolicy | None = Field(
+        None, description="allow or deny (the default) its prompts; see docs/policies.md."
+    )
+
+    @field_validator("resources", "prompts", mode="before")
+    @classmethod
+    def _expand(cls, value: object) -> object:
+        return _shorthand(value)
 
 
 class PolicyConfig(_Strict):

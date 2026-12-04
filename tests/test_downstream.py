@@ -1,4 +1,4 @@
-"""Phase 4: the downstream connection manager, against real subprocess servers.
+"""The downstream connection manager, against real subprocess servers.
 
 Exit check: the gateway lists tools from all three example servers and
 survives killing one of them (``test_survives_killing_an_example_server``).
@@ -442,3 +442,19 @@ def test_cli_list_tools(example_data: dict[str, Path]) -> None:
     for name in ("weather.get_weather", "sqlite.run_query", "files.write_file"):
         assert name in proc.stderr
     assert "3/3 servers ready" in proc.stderr
+
+
+def test_a_package_runner_that_dies_at_start_gets_a_hint() -> None:
+    """npx killed mid-install leaves a broken _npx folder; say how to fix it."""
+    from mcp_gateway.config import StdioServerConfig  # noqa: PLC0415
+    from mcp_gateway.downstream import NPX_CACHE_HINT, _startup_hint  # noqa: PLC0415
+
+    npx = StdioServerConfig(name="fs", command="npx", args=["-y", "pkg"])
+    local = StdioServerConfig(name="py", command="python", args=["server.py"])
+    closed = "MCP error -32000: Connection closed"
+    assert _startup_hint(npx, closed) == closed + NPX_CACHE_HINT
+    assert "npm config get cache" in NPX_CACHE_HINT
+    assert _startup_hint(local, closed) == closed
+    assert _startup_hint(npx, "TimeoutError: not ready within 180s") == (
+        "TimeoutError: not ready within 180s"
+    )

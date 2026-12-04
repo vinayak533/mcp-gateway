@@ -1,4 +1,4 @@
-"""Human approval for ``require_approval`` calls (Phase 8).
+"""Human approval for ``require_approval`` calls.
 
 A call that needs approval waits for a person. The method is swappable
 (:class:`Approver`); ``approval.methods`` in gateway.yaml lists them in order

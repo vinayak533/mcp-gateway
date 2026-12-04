@@ -2,7 +2,7 @@
 
 A template is the policy rules for one server, written for that server's real
 tool names, plus sample calls with the verdicts the rules must give (the same
-format ``veto-mcp policy test`` reads). The test suite runs every template's
+format ``mcp-gateway-guard policy test`` reads). The test suite runs every template's
 samples, so a template that drifts from its promise fails CI.
 
 Placeholders: ``<<server>>`` is the server's name in gateway.yaml and
@@ -77,18 +77,43 @@ _FS_READS = (
     "get_file_info",
 )
 _FS_WRITES = ("write_file", "edit_file", "create_directory")
+SECRET_NAMES = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    ".git",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "*.kdbx",
+)
+"""Names the filesystem template keeps the agent away from inside the project: an
+agent asked "why can't the app reach the database?" read .env in the real-agent
+trial. ``.env.*`` also covers ``.env.example``; edit the list if that one is safe."""
+_DENIED = "denied_names: [" + ", ".join(f'"{n}"' for n in SECRET_NAMES) + "]"
+_FS_PATH = "{argument: path, allowed_dirs: [<<project>>], " + _DENIED + "}"
 
 
 def _fs_rules() -> str:
     out = [
         "  # filesystem template: reads inside the project run, writes inside the",
-        "  # project need a person's yes, anything outside the project is denied.",
+        "  # project need a person's yes, anything outside the project is denied,",
+        "  # and so are secrets inside it (.env, keys, .git: denied_names).",
     ]
     for tool in _FS_READS:
         out += [
             f"  - tool: <<server>>.{tool}",
             "    decision: allow",
-            "    paths: [{argument: path, allowed_dirs: [<<project>>]}]",
+            f"    paths: [{_FS_PATH}]",
         ]
     out += [
         "  - tool: <<server>>.list_allowed_directories",
@@ -102,15 +127,15 @@ def _fs_rules() -> str:
             f"  - tool: <<server>>.{tool}",
             "    decision: require_approval",
             "    reason: Changes files in the project.",
-            "    paths: [{argument: path, allowed_dirs: [<<project>>]}]",
+            f"    paths: [{_FS_PATH}]",
         ]
     out += [
         "  - tool: <<server>>.move_file",
         "    decision: require_approval",
         "    reason: Moves or renames files in the project.",
         "    paths:",
-        "      - {argument: source, allowed_dirs: [<<project>>]}",
-        "      - {argument: destination, allowed_dirs: [<<project>>]}",
+        "      - {argument: source, allowed_dirs: [<<project>>], " + _DENIED + "}",
+        "      - {argument: destination, allowed_dirs: [<<project>>], " + _DENIED + "}",
         "  - tool: <<server>>.*",
         "    decision: deny",
         "    reason: Not covered by the filesystem template; add a rule if you need it.",

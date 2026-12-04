@@ -1,4 +1,4 @@
-"""Phase 5: operability. Structured errors, JSON reports, health states, backoff
+"""Operability. Structured errors, JSON reports, health states, backoff
 visibility, the ops HTTP endpoints, OpenTelemetry, graceful shutdown."""
 
 from __future__ import annotations
@@ -229,13 +229,16 @@ def test_prometheus_text_is_well_formed() -> None:
         "audit_writable": True,
     }
     text = render_prometheus(status, metrics)
-    assert 'veto_mcp_health{state="degraded"} 1' in text
-    assert 'veto_mcp_tool_calls_total{server="weather",decision="allow",status="ok"} 1' in text
-    assert 'veto_mcp_denials_by_rule_total{rule="rule \\"x\\""} 1' in text
-    assert 'veto_mcp_tool_call_duration_seconds_bucket{le="0.025"} 2' in text
-    assert 'veto_mcp_tool_call_duration_seconds_bucket{le="+Inf"} 2' in text
-    assert "veto_mcp_tool_call_duration_seconds_count 2" in text
-    assert 'veto_mcp_downstream_retry_in_seconds{server="weather"} 1.5' in text
+    assert 'mcp_gateway_guard_health{state="degraded"} 1' in text
+    assert (
+        'mcp_gateway_guard_tool_calls_total{server="weather",decision="allow",status="ok"} 1'
+        in text
+    )
+    assert 'mcp_gateway_guard_denials_by_rule_total{rule="rule \\"x\\""} 1' in text
+    assert 'mcp_gateway_guard_tool_call_duration_seconds_bucket{le="0.025"} 2' in text
+    assert 'mcp_gateway_guard_tool_call_duration_seconds_bucket{le="+Inf"} 2' in text
+    assert "mcp_gateway_guard_tool_call_duration_seconds_count 2" in text
+    assert 'mcp_gateway_guard_downstream_retry_in_seconds{server="weather"} 1.5' in text
     for line in text.splitlines():
         assert line.startswith("#") or " " in line
 
@@ -262,14 +265,21 @@ async def test_http_ops_endpoints_and_graceful_stop(
     async with anyio.create_task_group() as tg:
         tg.start_soon(serve)
         async with httpx2.AsyncClient() as http:
+            # The port opens before the servers connect (the MCP handshake must not
+            # wait for them), so /readyz says "starting" (503) until warm-up is done.
+            seen: list[tuple[int, str]] = []
             with anyio.fail_after(30):
                 while True:
                     try:
                         ready = await http.get(f"{base}/readyz")
-                        break
                     except httpx2.TransportError:
                         await anyio.sleep(0.1)
-            assert ready.status_code == 200
+                        continue
+                    seen.append((ready.status_code, ready.json()["status"]))
+                    if ready.status_code == 200:
+                        break
+                    await anyio.sleep(0.05)
+            assert set(seen) <= {(503, "starting"), (200, "healthy")}
             assert ready.json() == {"status": "healthy"}
             assert (await http.get(f"{base}/livez")).status_code == 200
             assert (await http.get(f"{base}/metrics")).status_code == 401
@@ -277,7 +287,7 @@ async def test_http_ops_endpoints_and_graceful_stop(
                 f"{base}/metrics", headers={"Authorization": f"Bearer {TOKEN}"}
             )
             assert scraped.status_code == 200
-            assert 'veto_mcp_downstream_up{server="weather"} 1' in scraped.text
+            assert 'mcp_gateway_guard_downstream_up{server="weather"} 1' in scraped.text
             rebound = await http.get(f"{base}/readyz", headers={"Host": f"evil.example:{port}"})
             assert rebound.status_code == 421
             # Everything else still needs the token.
@@ -312,29 +322,36 @@ async def test_otel_spans_and_metrics_without_arguments(weather: LoadedConfig) -
         )
         data = reader.get_metrics_data()
     finished = {s.name: s for s in spans.get_finished_spans()}
-    assert {"veto.search_tools", "veto.call_tool", "veto.downstream.call"} <= set(finished)
-    call = finished["veto.call_tool"]
+    assert {
+        "mcp_gateway_guard.search_tools",
+        "mcp_gateway_guard.call_tool",
+        "mcp_gateway_guard.downstream.call",
+    } <= set(finished)
+    call = finished["mcp_gateway_guard.call_tool"]
     attrs = dict(call.attributes or {})
-    assert attrs["veto.tool"] == "weather.get_weather"
-    assert attrs["veto.status"] == "ok"
-    assert attrs["veto.server"] == "weather"
+    assert attrs["mcp_gateway_guard.tool"] == "weather.get_weather"
+    assert attrs["mcp_gateway_guard.status"] == "ok"
+    assert attrs["mcp_gateway_guard.server"] == "weather"
     every_value = json.dumps([dict(s.attributes or {}) for s in finished.values()])
     assert "Secretville" not in every_value
     entry = audit(weather, "call")[-1]
     assert entry["trace_id"] == format(call.context.trace_id, "032x")
-    assert entry["correlation_id"] == attrs["veto.correlation_id"]
+    assert entry["correlation_id"] == attrs["mcp_gateway_guard.correlation_id"]
     assert data is not None
     names = {m.name for rm in data.resource_metrics for sm in rm.scope_metrics for m in sm.metrics}
-    assert {"veto.tool_calls", "veto.tool_call.duration", "veto.health", "veto.downstream.up"} <= (
-        names
-    )
+    assert {
+        "mcp_gateway_guard.tool_calls",
+        "mcp_gateway_guard.tool_call.duration",
+        "mcp_gateway_guard.health",
+        "mcp_gateway_guard.downstream.up",
+    } <= (names)
 
 
 def test_otel_needs_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp_gateway import config  # noqa: PLC0415
 
     monkeypatch.setattr(config, "otel_installed", lambda: False)
-    with pytest.raises(ValueError, match=r"veto-mcp\[otel\]"):
+    with pytest.raises(ValueError, match=r"mcp-gateway-guard\[otel\]"):
         OtelSettings(enabled=True)
     assert not Telemetry(OtelSettings()).enabled
 
@@ -380,7 +397,7 @@ def test_sigterm_drains_and_audits_the_stop(tmp_path: Path, example_data: dict[s
     assert stops
     assert stops[0]["reason"] == "signal SIGTERM"
     assert any(
-        json.loads(line).get("message", "").startswith("veto-mcp: stopping")
+        json.loads(line).get("message", "").startswith("mcp-gateway-guard: stopping")
         for line in err.splitlines()
         if line.startswith("{")
     )

@@ -104,7 +104,7 @@ cases:
   - {id: spaces-inside, tool: files.read, args: {path: "my notes.txt"}, expect: allow}
   - {id: accented, tool: files.read, args: {path: "r{U+00E9}sum{U+00E9}.txt"}, expect: allow}
 
-  # --- Added by the end-to-end audit (E2E_REPORT.md, F-007) -------------------
+  # --- Added by the end-to-end audit (F-007) -------------------
   # Whitespace a server's trim()/strip() removes but NFKC does not fold to a
   # space: as written each is one odd file name inside the folder; trimmed, it
   # is an absolute path somewhere else.

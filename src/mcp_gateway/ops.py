@@ -30,7 +30,7 @@ from mcp_gateway.audit import Metrics
 from mcp_gateway.logging_setup import RUN_ID
 
 READY_STATES = frozenset({"healthy", "degraded"})
-PREFIX = "veto_mcp"
+PREFIX = "mcp_gateway_guard"
 CONTENT_TYPE = b"text/plain; version=0.0.4; charset=utf-8"
 
 

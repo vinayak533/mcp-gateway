@@ -56,7 +56,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           load: true
-          tags: veto-mcp:ci
+          tags: mcp-gateway-guard:ci
           build-args: |
             VERSION=ci
             REVISION=${{ github.sha }}
@@ -66,14 +66,14 @@ jobs:
       - name: Smoke test (version, --check, --list-tools)
         run: |
           set -euo pipefail
-          docker run --rm veto-mcp:ci --version
-          docker run --rm veto-mcp:ci --check --json | tee check.json
+          docker run --rm mcp-gateway-guard:ci --version
+          docker run --rm mcp-gateway-guard:ci --check --json | tee check.json
           python3 -c "import json,sys; r=json.load(open('check.json')); sys.exit(0 if r['ok'] else 1)"
-          docker run --rm veto-mcp:ci --list-tools --json | tee tools.json
+          docker run --rm mcp-gateway-guard:ci --list-tools --json | tee tools.json
           python3 -c "import json,sys; r=json.load(open('tools.json')); sys.exit(0 if r['ok'] and r['tools'] else 1)"
           # A broken config is a JSON error and exit status 2, not a traceback.
           set +e
-          docker run --rm -e MCP_GATEWAY__SERVE__PORT=0 veto-mcp:ci --check --json > bad.json
+          docker run --rm -e MCP_GATEWAY__SERVE__PORT=0 mcp-gateway-guard:ci --check --json > bad.json
           status=$?
           set -e
           test "$status" = 2
@@ -89,17 +89,17 @@ jobs:
             -e MCP_GATEWAY__SERVE__ALLOW_REMOTE=true \
             -e MCP_GATEWAY__SERVE__AUTH_TOKEN="$token" \
             -e MCP_GATEWAY_LOG_FORMAT=json \
-            veto-mcp:ci
+            mcp-gateway-guard:ci
           for _ in $(seq 120); do
             curl -fsS http://127.0.0.1:8080/livez >/dev/null 2>&1 && break
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/readyz
-          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8080/metrics | grep veto_mcp_downstream_up
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8080/metrics | grep mcp_gateway_guard_downstream_up
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/metrics)" = 401
           docker stop --time 30 gw
           test "$(docker inspect -f '{{.State.ExitCode}}' gw)" = 0
-          docker logs gw 2>&1 | grep -q '"veto-mcp: stopping (signal SIGTERM)"'
+          docker logs gw 2>&1 | grep -q '"mcp-gateway-guard: stopping (signal SIGTERM)"'
 
       - name: Container logs
         if: failure()

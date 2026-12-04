@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "veto-mcp"
+name = "mcp-gateway-guard"
 version = "0.1.0"
 description = "A local MCP security gateway: semantic tool search, a default-deny policy firewall, human approvals, and an audit log."
 readme = "README.md"
@@ -45,7 +45,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# OpenTelemetry export (telemetry.otel in gateway.yaml): `pip install 'veto-mcp[otel]'`.
+# OpenTelemetry export (telemetry.otel in gateway.yaml): `pip install 'mcp-gateway-guard[otel]'`.
 # opentelemetry-api is already a dependency of mcp; these add the SDK and the
 # OTLP/HTTP exporter. Without them the gateway runs exactly the same, untraced.
 otel = [
@@ -82,9 +82,9 @@ dev = [
 Homepage = "https://github.com/vinayak533/mcp-gateway"
 
 [project.scripts]
-# `uvx veto-mcp` and `pipx run veto-mcp` run the command named after the
+# `uvx mcp-gateway-guard` and `pipx run mcp-gateway-guard` run the command named after the
 # distribution. `python -m mcp_gateway` runs the same entry point.
-veto-mcp = "mcp_gateway.__main__:main"
+mcp-gateway-guard = "mcp_gateway.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_gateway"]

@@ -35,6 +35,11 @@ Checks, in order (any failure denies):
    written, but a server that normalises reads ``etc`` and ``passwd`` joined by
    fullwidth slashes as ``/etc/passwd``.
 
+8. with ``denied_names``, no name on the way from the allowed folder to the
+   resolved target matches one of its patterns (ignoring case): ``.env``,
+   ``.git/config`` and a symlink ``notes.txt`` that points at ``.env`` are all
+   refused, while the folder holding them can still be listed.
+
 Limit (TOCTOU): the check runs before the downstream server opens the file. A
 symlink or junction created or swapped in between (by the downstream server
 itself, another tool call running at the same time, or any other process that
@@ -46,6 +51,7 @@ be able to write inside an allowed folder.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import stat
@@ -191,6 +197,32 @@ def check_path(rule: PathRule, value: object) -> str | None:
         if not candidate.is_absolute():
             candidate = rule.base_dir / candidate
         target = os.path.realpath(candidate)
-        if not any(_inside(target, str(d)) for d in rule.allowed_dirs):
+        inside = [d for d in rule.allowed_dirs if _inside(target, str(d))]
+        if not inside:
             return "path is outside the allowed directories"
+        if rule.denied_names:
+            hit = _denied_name(target, inside[0], reading, rule.denied_names)
+            if hit:
+                return f"{hit[0]!r} is off-limits (denied name {hit[1]!r})"
+    return None
+
+
+def _denied_name(
+    target: str, directory: Path, written: str, patterns: list[str]
+) -> tuple[str, str] | None:
+    """The first ``(name, pattern)`` match among the names below ``directory``."""
+    names: list[str] = []
+    try:
+        rel = os.path.relpath(target, os.path.realpath(directory))
+    except ValueError:  # another drive: inside by identity only (8.3 names, ...)
+        rel = os.pardir
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        # Inside by file identity under another spelling: check the names we have.
+        names = [Path(target).name, *_SEGMENTS.split(written)]
+    elif rel != os.curdir:
+        names = list(Path(rel).parts)
+    for name in names:
+        for pattern in patterns:
+            if name and fnmatch.fnmatchcase(name.lower(), pattern.lower()):
+                return name, pattern
     return None

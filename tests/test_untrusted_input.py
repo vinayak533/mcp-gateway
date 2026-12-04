@@ -1,5 +1,5 @@
 """Regression tests for the second audit: what an untrusted server, an agent or a broken
-file could make the gateway do. Each failed before its fix (F-032 to F-045, E2E_REPORT.md).
+file could make the gateway do. Each failed before its fix (F-032 to F-045).
 """
 
 from __future__ import annotations

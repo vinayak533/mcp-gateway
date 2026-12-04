@@ -1,7 +1,7 @@
 """The exact words of every verdict and of `policy explain`.
 
 These texts are what an agent is told when a call is refused and what a person
-reads in `veto-mcp policy explain`. Mutation testing showed that no test held
+reads in `mcp-gateway-guard policy explain`. Mutation testing showed that no test held
 them: a deny rule could have reported "needs human approval", a rate limit the
 wrong budget, an explanation the wrong folder, and every test still passed.
 """

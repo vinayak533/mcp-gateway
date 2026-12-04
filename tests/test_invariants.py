@@ -1,4 +1,4 @@
-"""Invariants of the call pipeline (Phase 4: prove it).
+"""Invariants of the call pipeline.
 
 Three promises the gateway makes, checked over many mixed calls and not just
 the examples a person thought of:
@@ -84,6 +84,7 @@ class DownstreamSpy:
         arguments: Mapping[str, Any] | None = None,
         *,
         timeout_seconds: float | None = None,
+        progress: Any = None,
     ) -> mcp_types.CallToolResult:
         self.calls.append(tool)
         cid = correlation_id.get()
@@ -95,7 +96,7 @@ class DownstreamSpy:
         # Invariant 1, checked at the moment the call leaves the gateway.
         if len(forwards) != 1 or forwards[0]["tool"] != tool:
             self.violations.append(f"downstream call {tool} ({cid}) without its forward entry")
-        return await self._real(tool, arguments, timeout_seconds=timeout_seconds)
+        return await self._real(tool, arguments, timeout_seconds=timeout_seconds, progress=progress)
 
 
 class BreakableAudit:

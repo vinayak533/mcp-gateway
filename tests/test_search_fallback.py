@@ -1,4 +1,4 @@
-"""Phase 1: keyword (BM25) search until the model is there, and the background download."""
+"""Keyword (BM25) search until the model is there, and the background download."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ async def test_a_failed_download_keeps_keyword_search(
         assert gateway.search_mode == "keyword"
         assert (await gateway.search_tools("get weather")).tools
     assert "offline" in caplog.text
-    assert "veto-mcp models download" in caplog.text
+    assert "mcp-gateway-guard models download" in caplog.text
     assert "search.model_unavailable" in audit_events(loaded.gateway.audit.path)  # type: ignore[attr-defined]
 
 

@@ -1,4 +1,4 @@
-"""Phase 1: reading MCP client configs, `init`, `install` and `undo`."""
+"""Reading MCP client configs, `init`, `install` and `undo`."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         "APPDATA": str(home / "AppData" / "Roaming"),
         "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
-        "MCP_GATEWAY_HOME": str(tmp_path / "veto"),
+        "MCP_GATEWAY_HOME": str(tmp_path / "guard-home"),
     }
 
 
@@ -91,9 +91,13 @@ def test_names_become_valid_and_unique() -> None:
 @pytest.mark.parametrize(
     ("name", "entry", "expected"),
     [
-        ("veto-mcp", {"command": "anything"}, True),
-        ("g", {"command": "uvx", "args": ["veto-mcp"]}, True),
-        ("g", {"command": "uvx", "args": ["--from", "veto-mcp==0.1.0", "veto-mcp"]}, True),
+        ("mcp-gateway-guard", {"command": "anything"}, True),
+        ("g", {"command": "uvx", "args": ["mcp-gateway-guard"]}, True),
+        (
+            "g",
+            {"command": "uvx", "args": ["--from", "mcp-gateway-guard==0.1.0", "mcp-gateway-guard"]},
+            True,
+        ),
         ("g", {"command": "/venv/bin/python", "args": ["-m", "mcp_gateway"]}, True),
         ("g", {"command": "C:\\tools\\mcp-gateway.exe"}, True),
         # A path that merely contains the name is somebody else's server.
@@ -103,6 +107,11 @@ def test_names_become_valid_and_unique() -> None:
             False,
         ),
         ("w", {"command": "npx", "args": ["-y", "weather"]}, False),
+        ("g", {"command": "npx", "args": ["-y", "mcp-gateway-guard"]}, True),
+        ("g", {"command": "npx.cmd", "args": ["-y", "mcp-gateway-guard@0.1.0"]}, True),
+        # The old name: still the gateway under uvx, but on npm an unrelated package.
+        ("g", {"command": "uvx", "args": ["veto-mcp"]}, True),
+        ("v", {"command": "npx", "args": ["-y", "veto-mcp"]}, False),
     ],
 )
 def test_the_gateway_is_recognised(name: str, entry: dict[str, Any], expected: bool) -> None:
@@ -201,7 +210,7 @@ DESKTOP = {
     "mcpServers": {
         "Weather Server": {"command": "python", "args": ["weather.py"]},
         "old": {"url": "http://localhost:9/sse"},
-        "veto-mcp": {"command": "uvx", "args": ["veto-mcp"]},
+        "mcp-gateway-guard": {"command": "uvx", "args": ["mcp-gateway-guard"]},
     },
 }
 
@@ -246,10 +255,12 @@ def test_init_imports_writes_a_starter_policy_and_rewrites(
     # The gateway is now the only server in each client, and starts with this config.
     rewritten = json.loads(desktop.read_text(encoding="utf-8"))
     assert rewritten["theme"] == "dark"  # the rest of the file is kept
-    assert list(rewritten["mcpServers"]) == ["veto-mcp"]
-    args = rewritten["mcpServers"]["veto-mcp"]["args"]
+    assert list(rewritten["mcpServers"]) == ["mcp-gateway-guard"]
+    args = rewritten["mcpServers"]["mcp-gateway-guard"]["args"]
     assert args[-2:] == ["--config", str(folder / "gateway.yaml")]
-    assert list(json.loads(code_mcp.read_text(encoding="utf-8"))["mcpServers"]) == ["veto-mcp"]
+    assert list(json.loads(code_mcp.read_text(encoding="utf-8"))["mcpServers"]) == [
+        "mcp-gateway-guard"
+    ]
 
 
 def test_undo_restores_the_originals_byte_for_byte(env: dict[str, str], project: Path) -> None:
@@ -414,8 +425,8 @@ def test_install_adds_the_entry_and_keeps_the_others(env: dict[str, str], projec
     out = io.StringIO()
     wizard.install(wizard.Console(out=out), wizard.InstallOptions("vscode", cwd=project), env)
     servers = json.loads(path.read_text(encoding="utf-8"))["servers"]
-    assert list(servers) == ["x", "veto-mcp"]
-    assert servers["veto-mcp"]["type"] == "stdio"
+    assert list(servers) == ["x", "mcp-gateway-guard"]
+    assert servers["mcp-gateway-guard"]["type"] == "stdio"
     assert "other server(s) (x)" in out.getvalue()
 
     wizard.install(
@@ -423,7 +434,7 @@ def test_install_adds_the_entry_and_keeps_the_others(env: dict[str, str], projec
         wizard.InstallOptions("vscode", only=True, cwd=project),
         env,
     )
-    assert list(json.loads(path.read_text(encoding="utf-8"))["servers"]) == ["veto-mcp"]
+    assert list(json.loads(path.read_text(encoding="utf-8"))["servers"]) == ["mcp-gateway-guard"]
 
 
 def test_install_into_a_missing_file_and_undo_removes_it(
@@ -431,14 +442,17 @@ def test_install_into_a_missing_file_and_undo_removes_it(
 ) -> None:
     wizard.install(wizard.Console(out=io.StringIO()), wizard.InstallOptions("windsurf"), env)
     path = clients.location_for("windsurf", None, project, env).path
-    assert "veto-mcp" in json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+    assert "mcp-gateway-guard" in json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
     wizard.undo(wizard.Console(out=io.StringIO()), env=env)
     assert not path.exists()
 
 
 def test_launcher_for_throwaway_environments(tmp_path: Path) -> None:
     uvx = "/home/u/.cache/uv/archive-v0/abc/bin/python"
-    assert clients.gateway_command(executable=uvx, prefix=tmp_path) == ("uvx", ["veto-mcp"])
+    assert clients.gateway_command(executable=uvx, prefix=tmp_path) == (
+        "uvx",
+        ["--compile-bytecode", "mcp-gateway-guard"],
+    )
     # A uv cache anywhere (UV_CACHE_DIR): found by its layout, not by a "uv" folder name.
     # Found by the end-to-end audit, where init wrote the cache's temporary interpreter.
     cache = tmp_path / "build-cache"
@@ -446,7 +460,10 @@ def test_launcher_for_throwaway_environments(tmp_path: Path) -> None:
     (env / "Scripts").mkdir(parents=True)
     (cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
     exe = str(env / "Scripts" / "python.exe")
-    assert clients.gateway_command(executable=exe, prefix=env) == ("uvx", ["veto-mcp"])
+    assert clients.gateway_command(executable=exe, prefix=env) == (
+        "uvx",
+        ["--compile-bytecode", "mcp-gateway-guard"],
+    )
     # A folder that only happens to be called archive-v0 is not a uv cache.
     odd = tmp_path / "projects" / "archive-v0" / "app"
     odd.mkdir(parents=True)
@@ -457,15 +474,29 @@ def test_launcher_for_throwaway_environments(tmp_path: Path) -> None:
     (run / "pipx_metadata.json").write_text("{}", encoding="utf-8")
     assert clients.gateway_command(executable=str(run / "python"), prefix=run) == (
         "pipx",
-        ["run", "veto-mcp"],
+        ["run", "mcp-gateway-guard"],
     )
     # pipx install keeps the same metadata in venvs/<name>: that one lasts.
-    kept = tmp_path / "pipx" / "venvs" / "veto-mcp"
+    kept = tmp_path / "pipx" / "venvs" / "mcp-gateway-guard"
     kept.mkdir(parents=True)
     (kept / "pipx_metadata.json").write_text("{}", encoding="utf-8")
     assert clients.gateway_command(executable="py", prefix=kept)[0] == "py"
-    venv = "/home/u/.local/share/uv/tools/veto-mcp/bin/python"
+    venv = "/home/u/.local/share/uv/tools/mcp-gateway-guard/bin/python"
     assert clients.gateway_command(Path("/c/g.yaml"), executable=venv, prefix=tmp_path) == (
         venv,
         ["-m", "mcp_gateway", "--config", str(Path("/c/g.yaml"))],
     )
+
+
+def test_claude_code_entry_loads_the_gateway_tools_up_front() -> None:
+    """Without alwaysLoad, headless Claude Code answers before the gateway connects.
+
+    Found in the real-agent trial (docs/agent-trial.md): the tools were deferred
+    behind Claude Code's own tool search and the agent never saw search_tools.
+    Other clients do not know the key, so only Claude Code gets it.
+    """
+    entry = clients.gateway_entry(CLIENTS["claude-code"], "mcp-gateway-guard", [])
+    assert entry["alwaysLoad"] is True
+    assert entry["type"] == "stdio"
+    for other in ("claude-desktop", "cursor", "vscode", "zed"):
+        assert "alwaysLoad" not in clients.gateway_entry(CLIENTS[other], "mcp-gateway-guard", [])

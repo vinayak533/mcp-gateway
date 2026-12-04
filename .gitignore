@@ -67,5 +67,5 @@ coverage.xml
 .DS_Store
 Thumbs.db
 
-# End-to-end audit environment (E2E_REPORT.md)
+# End-to-end audit environment
 .venv-e2e/

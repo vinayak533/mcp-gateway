@@ -1,4 +1,4 @@
-"""Structured audit log, redaction and metrics (Phase 9).
+"""Structured audit log, redaction and metrics.
 
 Every ``call_tool`` produces one ``call`` entry (JSON Lines) when it finishes,
 whatever the outcome: allowed, denied, approved, rejected, failed. A call that
@@ -16,7 +16,7 @@ Hash chain
 Every entry starts with ``"prev"``: the sha256 of the previous line's bytes
 (without its newline). The first entry ever has ``prev`` = 64 zeros
 (:data:`GENESIS`). The chain runs on across rotation: a fresh file's first
-entry points at the last line of ``audit.jsonl.1``. ``veto-mcp audit verify``
+entry points at the last line of ``audit.jsonl.1``. ``mcp-gateway-guard audit verify``
 (:func:`verify_chain`) walks the oldest file to the newest and reports any link
 that does not match, so an entry changed, removed or inserted in the middle of
 the log is detected.
@@ -38,18 +38,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import statistics
 import sys
 import threading
 import time
+import weakref
 from collections import Counter, deque
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from mcp_gateway import __version__
 
@@ -222,32 +224,65 @@ def _last_line(path: Path) -> tuple[bytes, bool] | None:
     except FileNotFoundError:
         return None
     with fh:
-        end = fh.seek(0, 2)
-        if end == 0:
-            return None
-        fh.seek(end - 1)
-        complete = fh.read(1) == b"\n"
-        stop = end - 1 if complete else end  # the line's last byte is before this
-        buf = b""  # always the bytes [pos, stop)
-        pos = stop
-        while pos > 0:
-            step = min(_TAIL_CHUNK, pos)
-            pos -= step
-            fh.seek(pos)
-            buf = fh.read(step) + buf
-            cut = buf.rfind(b"\n")
-            if cut != -1:
-                return buf[cut + 1 :], complete
-        return buf, complete
+        return _tail(fh)
 
 
-@contextmanager
-def _interprocess_lock(path: Path) -> Iterator[None]:
-    """An exclusive lock on ``path`` shared with other processes (and released on exit)."""
-    with path.open("a+b") as fh:
+def _tail(fh: BinaryIO) -> tuple[bytes, bool] | None:
+    """:func:`_last_line` of an open file."""
+    end = fh.seek(0, 2)
+    if end == 0:
+        return None
+    fh.seek(end - 1)
+    complete = fh.read(1) == b"\n"
+    stop = end - 1 if complete else end  # the line's last byte is before this
+    buf = b""  # always the bytes [pos, stop)
+    pos = stop
+    while pos > 0:
+        step = min(_TAIL_CHUNK, pos)
+        pos -= step
+        fh.seek(pos)
+        buf = fh.read(step) + buf
+        cut = buf.rfind(b"\n")
+        if cut != -1:
+            return buf[cut + 1 :], complete
+    return buf, complete
+
+
+class _InterprocessLock:
+    """An exclusive lock on ``path`` shared with other processes.
+
+    The lock file stays open between uses: every audit entry takes this lock, and
+    on Windows opening a file is the slow part (the antivirus scans each open,
+    about 3 ms apiece where it was measured), which made a gateway call cost
+    tens of milliseconds and capped how many calls a second it could audit.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._fh: BinaryIO | None = None
+        self._closer: weakref.finalize[Any, Any] | None = None
+
+    def _open(self) -> BinaryIO:
+        if self._fh is None:
+            fh = self.path.open("a+b")
+            self._fh = fh
+            self._closer = weakref.finalize(self, fh.close)
+        return self._fh
+
+    def _drop(self) -> None:
+        if self._closer is not None:
+            self._closer()
+        self._fh = self._closer = None
+
+    def close(self) -> None:
+        self._drop()
+
+    @contextmanager
+    def held(self) -> Iterator[None]:
         if sys.platform == "win32":
             import msvcrt  # noqa: PLC0415
 
+            fh = self._open()
             deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
             while True:
                 fh.seek(0)
@@ -266,11 +301,64 @@ def _interprocess_lock(path: Path) -> Iterator[None]:
         else:
             import fcntl  # noqa: PLC0415
 
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            while True:
+                fh = self._open()
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                # A lock file deleted or replaced since it was opened locks nothing
+                # the other processes see: take the lock on the file now at the path.
+                try:
+                    same = self.path.stat().st_ino == os.fstat(fh.fileno()).st_ino
+                except FileNotFoundError:
+                    same = False
+                if same:
+                    break
+                self._drop()
             try:
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _open_shared(path: Path) -> BinaryIO:
+    """Open ``path`` to read and append, leaving other processes free to rename it.
+
+    The writer keeps the log open (see :class:`_RotatingWriter`), and every MCP
+    client starts its own gateway, all writing the same log; whichever fills it
+    rotates it, by renaming. Python's ``open`` on Windows forbids renaming a file
+    another process has open, so there the file is opened with ``FILE_SHARE_DELETE``.
+    """
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        import msvcrt  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel32.CreateFileW
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        create.restype = wintypes.HANDLE
+        generic_read_write = 0x80000000 | 0x40000000
+        share_all = 0x1 | 0x2 | 0x4  # read, write, delete (which includes rename)
+        open_always, normal = 4, 0x80
+        handle = create(str(path), generic_read_write, share_all, None, open_always, normal, None)
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_APPEND)
+        except OSError:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+            raise
+        fh = os.fdopen(fd, "a+b")
+    else:
+        fh = path.open("a+b")
+    return fh
 
 
 class _RotatingWriter:
@@ -284,7 +372,11 @@ class _RotatingWriter:
         self.max_bytes = max_bytes
         self.backup_count = backup_count
         self._lock = threading.Lock()
-        self._lock_path = path.with_name(f"{path.name}.lock")
+        self._file_lock = _InterprocessLock(path.with_name(f"{path.name}.lock"))
+        self._log: BinaryIO | None = None
+        """The log, kept open: on Windows, opening a file just written to costs
+        10 to 17 ms (the antivirus scans it), an append to an open one 0.4 ms."""
+        self._log_closer: weakref.finalize[Any, Any] | None = None
         self._dropped: str | None = None
         """Last hash of the history rotation threw away, until an entry records it."""
         self._rotation_failed = False
@@ -292,28 +384,62 @@ class _RotatingWriter:
 
     def write_entry(self, entry: Mapping[str, Any]) -> None:
         """Append ``entry`` with ``prev`` set to the hash of the line before it."""
-        with self._lock, _interprocess_lock(self._lock_path):
-            tail = _last_line(self.path)
-            sep = b"" if tail is None or tail[1] else b"\n"  # end a line cut short by a crash
-            if tail is None:
-                tail = _last_line(self.path.with_name(f"{self.path.name}.1"))
-            prev = GENESIS if tail is None else line_hash(tail[0])
-            data = self._encode(prev, entry, sep)
+        with self._lock, self._file_lock.held():
             try:
-                size = self.path.stat().st_size
+                self._write_locked(entry)
+            except BaseException:
+                self._close_log()  # whatever went wrong, start the next entry afresh
+                raise
+
+    def _write_locked(self, entry: Mapping[str, Any]) -> None:
+        fh = self._current_log()
+        tail = _tail(fh)
+        sep = b"" if tail is None or tail[1] else b"\n"  # end a line cut short by a crash
+        if tail is None:
+            tail = _last_line(self.path.with_name(f"{self.path.name}.1"))
+        prev = GENESIS if tail is None else line_hash(tail[0])
+        data = self._encode(prev, entry, sep)
+        size = fh.seek(0, 2)
+        if size and size + len(data) > self.max_bytes:
+            self._close_log()
+            rotated = self._rotate()
+            if self._dropped is not None:
+                # Name the end of the history rotation threw away, inside the
+                # chain, so `verify` can tell rotation from someone cutting the head.
+                entry = {**entry, "history_dropped_through": self._dropped}
+            data = self._encode(prev, entry, b"" if rotated else sep)
+            fh = self._current_log()
+        fh.seek(0, 2)
+        fh.write(data)
+        fh.flush()
+        self._dropped = None
+
+    def _current_log(self) -> BinaryIO:
+        """The open log, reopened if the file at ``path`` is no longer the one held
+        (another gateway rotated it, or someone moved or deleted it)."""
+        fh = self._log
+        if fh is not None:
+            try:
+                held, there = os.fstat(fh.fileno()), self.path.stat()
+                # A file system without file ids reports 0: then reopen every time.
+                if held.st_ino and (held.st_ino, held.st_dev) == (there.st_ino, there.st_dev):
+                    return fh
             except FileNotFoundError:
-                size = 0
-            if size and size + len(data) > self.max_bytes:
-                rotated = self._rotate()
-                if self._dropped is not None:
-                    # Name the end of the history rotation threw away, inside the
-                    # chain, so `verify` can tell rotation from someone cutting the head.
-                    entry = {**entry, "history_dropped_through": self._dropped}
-                data = self._encode(prev, entry, b"" if rotated else sep)
-            with self.path.open("ab") as fh:
-                fh.write(data)
-                fh.flush()
-            self._dropped = None
+                pass
+            self._close_log()
+        fh = _open_shared(self.path)
+        self._log, self._log_closer = fh, weakref.finalize(self, fh.close)
+        return fh
+
+    def _close_log(self) -> None:
+        if self._log_closer is not None:
+            self._log_closer()
+        self._log = self._log_closer = None
+
+    def close(self) -> None:
+        """Let go of the open files (they are also closed when the writer is collected)."""
+        self._close_log()
+        self._file_lock.close()
 
     @staticmethod
     def _encode(prev: str, entry: Mapping[str, Any], sep: bytes) -> bytes:
@@ -456,6 +582,10 @@ class AuditLog:
         self.redactor = redactor or Redactor()
         self.path = path
         self.healthy = True
+
+    def close(self) -> None:
+        """Release the open lock file. Writing again afterwards reopens it."""
+        self._writer.close()
 
     def write(self, event: str, **fields: Any) -> None:
         """Write one entry. Raises :class:`AuditError` if it cannot be written."""

@@ -2,7 +2,7 @@ name: Nightly
 
 # Tests against dependency versions the lockfile does not pin:
 #   latest   every dependency at the newest version its range in pyproject.toml
-#            allows, on Linux, macOS and Windows: tomorrow's `pip install veto-mcp`.
+#            allows, on Linux, macOS and Windows: tomorrow's `pip install mcp-gateway-guard`.
 #   lowest   every direct dependency at the oldest version its range allows:
 #            proves the lower bounds in pyproject.toml are true.
 # A failure here means a range needs changing before a user hits it; uv.lock

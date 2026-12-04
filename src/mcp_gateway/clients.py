@@ -13,7 +13,7 @@ JSON (or JSON-with-comments) file under one key, in one of three shapes:
     ``{"command": {"path", "args", "env"}}``): Zed.
 
 Every write goes through :class:`Backups`: the original file is copied first
-and recorded in a manifest, so ``veto-mcp undo`` can put it back. Only the
+and recorded in a manifest, so ``mcp-gateway-guard undo`` can put it back. Only the
 server key is ever changed; everything else in the file is kept (comments in
 JSONC files are lost on rewrite, which is why the full original is kept too).
 
@@ -37,7 +37,8 @@ from typing import Any, Literal
 
 from mcp_gateway import paths
 
-GATEWAY_ENTRY = "veto-mcp"
+GATEWAY_ENTRY = "mcp-gateway-guard"
+_NPM_RUNNERS = {"npx", "pnpx", "bunx"}
 """The name the gateway is registered under in a client's config."""
 
 Shape = Literal["mcp", "vscode", "zed"]
@@ -392,13 +393,16 @@ def normalise_name(name: str, taken: Iterable[str] = ()) -> str:
 def is_gateway(name: str, entry: Mapping[str, Any]) -> bool:
     """Whether a client entry is this gateway (never imported into itself).
 
-    Whole words only: the program's own name as the command (``veto-mcp``,
+    Whole words only: the program's own name as the command (``mcp-gateway-guard``,
     or ``mcp-gateway``, the command of releases before the rename), ``-m mcp_gateway``,
-    or ``veto-mcp`` as an argument
-    (``uvx veto-mcp``, ``--from veto-mcp==0.1.0``). A path that merely contains
-    the name, like a script in a folder called ``mcp-gateway``, is not it.
+    or ``mcp-gateway-guard`` as an argument
+    (``uvx mcp-gateway-guard``, ``--from mcp-gateway-guard==0.1.0``), or the npm launcher
+    (``npx -y mcp-gateway-guard``). A path that merely contains the name, like a
+    script in a folder called ``mcp-gateway``, is not it; nor is
+    ``npx veto-mcp`` (this gateway's name before 0.1.0 was released), which runs
+    somebody else's npm package of that name.
     """
-    names = {GATEWAY_ENTRY, "mcp-gateway", "mcp_gateway"}
+    names = {GATEWAY_ENTRY, "veto-mcp", "mcp-gateway", "mcp_gateway"}
     if name.lower() in names:
         return True
     command = entry.get("command")
@@ -413,10 +417,20 @@ def is_gateway(name: str, entry: Mapping[str, Any]) -> bool:
     ):
         return True
     words = [a.lower() for a in args if isinstance(a, str)] if isinstance(args, list) else []
+    program = (
+        re.split(r"[\\/]", command)[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+        if isinstance(command, str)
+        else ""
+    )
+    pattern = (
+        r"mcp-gateway-guard(@.*)?"
+        if program in _NPM_RUNNERS
+        else r"(mcp-gateway-guard|veto-mcp|mcp-gateway)([=@<>~!].*)?"
+    )
     for i, word in enumerate(words):
         if word == "-m" and i + 1 < len(words) and words[i + 1] == "mcp_gateway":
             return True
-        if re.fullmatch(r"(veto-mcp|mcp-gateway)([=@<>~!].*)?", word):
+        if re.fullmatch(pattern, word):
             return True
     return False
 
@@ -595,6 +609,12 @@ _ARCHIVE = re.compile(r"archive-v[0-9]+")
 """The folder uv keeps unpacked environments in, inside its cache."""
 
 
+UVX = ("uvx", "--compile-bytecode")
+"""uvx, writing bytecode when it builds the environment: under PYTHONDONTWRITEBYTECODE
+(Docker images, some setups) every start would otherwise compile every module again,
+which doubled the time to the MCP handshake (Claude Code waits 5 s for it)."""
+
+
 def _ephemeral_launcher(executable: str, prefix: Path) -> list[str] | None:
     """``uvx`` / ``pipx run`` when this process runs from their throwaway environments.
 
@@ -607,11 +627,11 @@ def _ephemeral_launcher(executable: str, prefix: Path) -> list[str] | None:
     """
     normal = executable.replace("\\", "/").lower()
     if "/archive-v" in normal and "/uv/" in normal:
-        return ["uvx", "veto-mcp"]
+        return [*UVX, "mcp-gateway-guard"]
     if _ARCHIVE.fullmatch(prefix.parent.name) and (prefix.parent.parent / "CACHEDIR.TAG").is_file():
-        return ["uvx", "veto-mcp"]
+        return [*UVX, "mcp-gateway-guard"]
     if prefix.parent.name == ".cache" and (prefix / "pipx_metadata.json").is_file():
-        return ["pipx", "run", "veto-mcp"]
+        return ["pipx", "run", "mcp-gateway-guard"]
     return None
 
 
@@ -623,7 +643,7 @@ def gateway_command(
     """The command a client should run to start this gateway, and its arguments.
 
     The interpreter running now when it is a lasting install (pipx, uv tool,
-    a venv, a checkout); ``uvx veto-mcp`` or ``pipx run veto-mcp`` when this
+    a venv, a checkout); ``uvx mcp-gateway-guard`` or ``pipx run mcp-gateway-guard`` when this
     process is itself a throwaway uvx/pipx run. ``--config`` names
     ``config_path`` so the client finds the same files no matter where it
     starts the gateway.
@@ -668,7 +688,11 @@ def gateway_entry(client: Client, command: str, args: list[str]) -> dict[str, An
     if client.shape == "zed":
         return {"source": "custom", "command": command, "args": args, "env": {}}
     if client.id == "claude-code":
-        return {"type": "stdio", "command": command, "args": args, "env": {}}
+        # alwaysLoad: Claude Code otherwise defers MCP tools behind its own ToolSearch
+        # and, in headless `claude -p`, starts answering before the server is connected,
+        # so the agent never sees search_tools (found in the real-agent trial). The
+        # gateway is meant to be the one server with two tools: load them up front.
+        return {"type": "stdio", "command": command, "args": args, "env": {}, "alwaysLoad": True}
     return {"command": command, "args": args}
 
 

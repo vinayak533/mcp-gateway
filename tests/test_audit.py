@@ -1,4 +1,4 @@
-"""Phase 9: audit entries, redaction, rotation, metrics."""
+"""Audit entries, redaction, rotation, metrics."""
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def test_metrics_snapshot() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Hash chain and `veto-mcp audit verify`
+# Hash chain and `mcp-gateway-guard audit verify`
 # --------------------------------------------------------------------------- #
 def raw_lines(path: Path) -> list[bytes]:
     return path.read_bytes().split(b"\n")[:-1]
@@ -358,6 +358,44 @@ def test_several_processes_share_one_chain(tmp_path: Path) -> None:
     assert report.ok, report.problems
     assert report.complete_history
     assert report.entries == 200
+
+
+ROTATE_ONCE = """
+import sys
+from pathlib import Path
+from mcp_gateway.audit import AuditLog
+log = AuditLog(Path(sys.argv[1]), max_bytes=1, backup_count=3)
+log.write("call", writer="other")
+"""
+
+
+def test_a_log_rotated_by_another_process_is_reopened(tmp_path: Path) -> None:
+    """The writer keeps the log open between entries (opening it is slow on
+    Windows); another gateway must still be able to rotate it, and the next entry
+    goes to the new file, not the renamed one."""
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path, max_bytes=1024 * 1024, backup_count=3)
+    log.write("call", writer="this", i=1)
+    run = [sys.executable, "-c", ROTATE_ONCE, str(path)]
+    subprocess.run(run, check=True, timeout=120)  # noqa: S603
+    log.write("call", writer="this", i=2)
+    log.close()
+    assert [e["writer"] for e in lines(path.with_name("audit.jsonl.1"))] == ["this"]
+    assert [e["writer"] for e in lines(path)] == ["other", "this"]
+    report = verify_chain(path)
+    assert report.ok, report.problems
+    assert report.entries == 3
+
+
+def test_a_deleted_log_is_started_again(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    log.write("call", i=1)
+    path.unlink()  # allowed while the writer holds it open, on Windows too
+    log.write("call", i=2)
+    log.close()
+    assert [e["i"] for e in lines(path)] == [2]
+    assert lines(path)[0]["prev"] == GENESIS
 
 
 def test_audit_verify_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

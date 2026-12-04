@@ -5,7 +5,7 @@ default except OpenTelemetry export, which needs an extra package.
 
 ## Health states
 
-`gateway://status` (an MCP resource), `/readyz` and the `veto_mcp_health`
+`gateway://status` (an MCP resource), `/readyz` and the `mcp_gateway_guard_health`
 metric report one of:
 
 | State | Meaning | `/readyz` |
@@ -50,12 +50,12 @@ Prometheus:
 
 ```yaml
 scrape_configs:
-  - job_name: veto-mcp
-    authorization: {credentials_file: /etc/prometheus/veto-token}
+  - job_name: mcp-gateway-guard
+    authorization: {credentials_file: /etc/prometheus/mcp-gateway-guard-token}
     static_configs: [{targets: ["127.0.0.1:8080"]}]
 ```
 
-Metrics (all prefixed `veto_mcp_`): `info{version,run_id}`, `health{state}`,
+Metrics (all prefixed `mcp_gateway_guard_`): `info{version,run_id}`, `health{state}`,
 `tool_calls_total{server,decision,status}`, `denials_by_rule_total{rule}`,
 `tool_call_duration_seconds` (histogram), `searches_total`,
 `downstream_up{server}`, `downstream_state{server,state}`,
@@ -68,7 +68,7 @@ server names come from gateway.yaml, never from a tool name an agent typed.
 ## OpenTelemetry (optional)
 
 ```bash
-pip install 'veto-mcp[otel]'       # or: uvx --from 'veto-mcp[otel]' veto-mcp
+pip install 'mcp-gateway-guard[otel]'       # or: uvx --from 'mcp-gateway-guard[otel]' mcp-gateway-guard
 ```
 
 ```yaml
@@ -76,7 +76,7 @@ telemetry:
   otel:
     enabled: true
     endpoint: http://localhost:4318     # OTLP/HTTP; default: OTEL_EXPORTER_OTLP_* env
-    service_name: veto-mcp
+    service_name: mcp-gateway-guard
     metric_interval_seconds: 30
   prometheus:
     enabled: true                       # /metrics in HTTP mode
@@ -84,15 +84,15 @@ telemetry:
 ```
 
 Enabling it without the extra is a configuration error (`--check` says how to
-install it). Spans: `veto.search_tools`, `veto.call_tool` and children
-`veto.approval`, `veto.downstream.call`, plus the MCP SDK's own spans. W3C trace
+install it). Spans: `mcp_gateway_guard.search_tools`, `mcp_gateway_guard.call_tool` and children
+`mcp_gateway_guard.approval`, `mcp_gateway_guard.downstream.call`, plus the MCP SDK's own spans. W3C trace
 context travels in `_meta`, so an agent's trace continues through the gateway
-to the downstream servers. Metrics: `veto.tool_calls`, `veto.tool_call.duration`,
-`veto.searches`, `veto.search.duration`, `veto.health`, `veto.downstream.up`,
-`veto.downstream.failures`, `veto.downstream.restarts`, `veto.approvals.pending`.
+to the downstream servers. Metrics: `mcp_gateway_guard.tool_calls`, `mcp_gateway_guard.tool_call.duration`,
+`mcp_gateway_guard.searches`, `mcp_gateway_guard.search.duration`, `mcp_gateway_guard.health`, `mcp_gateway_guard.downstream.up`,
+`mcp_gateway_guard.downstream.failures`, `mcp_gateway_guard.downstream.restarts`, `mcp_gateway_guard.approvals.pending`.
 
 Never exported: arguments, results, approval answers, secrets. A span carries
-`veto.correlation_id`, and each `call` audit entry carries its `trace_id`.
+`mcp_gateway_guard.correlation_id`, and each `call` audit entry carries its `trace_id`.
 
 ## Logs
 
@@ -125,8 +125,8 @@ Codes: `denied`, `not_found`, `invalid_arguments`, `too_large`,
 (`timeout` is not: the call may have run). Grep the audit log for the
 correlation id to see the whole call.
 
-Machine-readable command output: `veto-mcp --check --json`,
-`veto-mcp --list-tools --json`, `veto-mcp doctor --json`, `veto-mcp audit verify --json`.
+Machine-readable command output: `mcp-gateway-guard --check --json`,
+`mcp-gateway-guard --list-tools --json`, `mcp-gateway-guard doctor --json`, `mcp-gateway-guard audit verify --json`.
 A failure prints `{"ok": false, "error": {"code": "config_invalid", "message": ...,
 "source": ..., "problems": [...], "run_id": ...}}`. Exit status: 0 ok, 1
 unhealthy / check failed, 2 configuration error, 3 startup failed.

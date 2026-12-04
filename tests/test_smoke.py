@@ -55,7 +55,7 @@ def test_entry_point_keeps_stdout_clean() -> None:
     )
     assert proc.stdout == ""
     assert proc.returncode in (0, 3), proc.stderr
-    assert "veto-mcp" in proc.stderr
+    assert "mcp-gateway-guard" in proc.stderr
 
 
 @pytest.mark.model

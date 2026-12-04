@@ -1,4 +1,4 @@
-"""Phase 1: running with no config, the 5-line config, the single-file form, versions, migrate."""
+"""Running with no config, the 5-line config, the single-file form, versions, migrate."""
 
 from __future__ import annotations
 
@@ -176,7 +176,11 @@ def test_inline_policy_problems_name_the_section(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     ("version", "expected"),
-    [("2", "upgrade veto-mcp"), ("0", "veto-mcp migrate"), ("'1'", "veto-mcp migrate")],
+    [
+        ("2", "upgrade mcp-gateway-guard"),
+        ("0", "mcp-gateway-guard migrate"),
+        ("'1'", "mcp-gateway-guard migrate"),
+    ],
 )
 def test_wrong_versions_say_what_to_do(tmp_path: Path, version: str, expected: str) -> None:
     path = write(tmp_path / "gateway.yaml", FIVE_LINES.replace("version: 1", f"version: {version}"))
@@ -202,7 +206,7 @@ def test_migrate_adds_the_version_and_keeps_comments(tmp_path: Path) -> None:
 
 def test_migrate_refuses_files_from_a_newer_version(tmp_path: Path) -> None:
     path = write(tmp_path / "policies.yaml", "version: 9\nrules: []\n")
-    with pytest.raises(ConfigError, match="upgrade veto-mcp"):
+    with pytest.raises(ConfigError, match="upgrade mcp-gateway-guard"):
         migrate.migrate_file(path)
 
 
@@ -229,8 +233,12 @@ def test_the_npm_launcher_runs_the_same_version() -> None:
     from conftest import ROOT  # noqa: PLC0415
     from mcp_gateway import __version__  # noqa: PLC0415
 
-    package = json.loads((ROOT / "npm" / "veto-mcp" / "package.json").read_text(encoding="utf-8"))
+    package = json.loads(
+        (ROOT / "npm" / "mcp-gateway-guard" / "package.json").read_text(encoding="utf-8")
+    )
     assert package["version"] == __version__
-    assert package["bin"] == {"veto-mcp": "bin/veto-mcp.js"}
-    launcher = (ROOT / "npm" / "veto-mcp" / "bin" / "veto-mcp.js").read_text(encoding="utf-8")
-    assert "veto-mcp==${version}" in launcher  # pinned to its own version, not "latest"
+    assert package["bin"] == {"mcp-gateway-guard": "bin/mcp-gateway-guard.js"}
+    launcher = (ROOT / "npm" / "mcp-gateway-guard" / "bin" / "mcp-gateway-guard.js").read_text(
+        encoding="utf-8"
+    )
+    assert "mcp-gateway-guard==${version}" in launcher  # pinned to its own version, not "latest"

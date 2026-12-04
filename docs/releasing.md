@@ -3,10 +3,10 @@
 Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows/release.yml):
 
 1. **build**: checks the tag matches `__version__`, `pyproject.toml`,
-   `npm/veto-mcp/package.json` and a `## [X.Y.Z]` heading in CHANGELOG.md;
+   `npm/mcp-gateway-guard/package.json` and a `## [X.Y.Z]` heading in CHANGELOG.md;
    builds the sdist and wheel; installs the wheel in a clean venv from the hashed
    lockfile and runs `--check --json` and `doctor --json`; writes two CycloneDX
-   SBOMs (`veto-mcp-X.Y.Z.cdx.json`: what `pip install veto-mcp` gets;
+   SBOMs (`mcp-gateway-guard-X.Y.Z.cdx.json`: what `pip install mcp-gateway-guard` gets;
    `-locked.cdx.json`: the whole lockfile).
 2. **sign**: Sigstore signs the dists and SBOMs (keyless, bound to this
    workflow's identity) and creates GitHub build-provenance and SBOM attestations.
@@ -15,14 +15,14 @@ Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows
 4. **testpypi** / **pypi**: trusted publishing (no API token) with PEP 740
    attestations; each runs only when its repository variable is `true`, and
    `pypi` waits for the `pypi` environment's reviewers.
-5. **image**: `ghcr.io/vinayak533/veto-mcp:X.Y.Z` and `:X.Y`, linux/amd64 +
+5. **image**: `ghcr.io/vinayak533/mcp-gateway-guard:X.Y.Z` and `:X.Y`, linux/amd64 +
    linux/arm64, with buildx provenance and SBOM and a GitHub attestation.
 
 ## One-time setup
 
 1. **PyPI trusted publisher.** Log in at https://pypi.org, open
    *Your account > Publishing > Add a new pending publisher* and enter:
-   PyPI project name `veto-mcp`, owner `vinayak533`, repository `mcp-gateway`,
+   PyPI project name `mcp-gateway-guard`, owner `vinayak533`, repository `mcp-gateway`,
    workflow `release.yml`, environment `pypi`. (The name was free on 2026-11-11.
    A pending publisher reserves it on the first upload.)
 2. **TestPyPI** (recommended for the first release): the same at
@@ -33,7 +33,7 @@ Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows
 4. **Repository variables** (*Settings > Secrets and variables > Actions >
    Variables*): `PUBLISH_TO_TESTPYPI=true` for a dry run; `PUBLISH_TO_PYPI=true`
    when ready.
-5. **Packages**: after the first image push, set the `veto-mcp` package on
+5. **Packages**: after the first image push, set the `mcp-gateway-guard` package on
    ghcr.io to public if you want anonymous pulls.
 6. **Scorecard**: the repository must be public for the badge; enable branch
    protection on `main` (required reviews, status checks) for a higher score.
@@ -43,17 +43,17 @@ Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows
 ```bash
 # 1. Bump the version in three places, move [Unreleased] to [X.Y.Z] - YYYY-MM-DD
 #    in CHANGELOG.md and add the compare link at the bottom.
-#    src/mcp_gateway/__init__.py, pyproject.toml, npm/veto-mcp/package.json
+#    src/mcp_gateway/__init__.py, pyproject.toml, npm/mcp-gateway-guard/package.json
 make lock && make check            # uv.lock records the project version
 git commit -am "Release X.Y.Z"
 # 2. Merge to main, then tag the merge commit:
-git tag -s vX.Y.Z -m "veto-mcp X.Y.Z"   # -a if you do not sign tags
+git tag -s vX.Y.Z -m "mcp-gateway-guard X.Y.Z"   # -a if you do not sign tags
 git push origin vX.Y.Z
 # 3. Watch the run; approve the `pypi` environment when testpypi looks right.
 ```
 
 For the first release, run with only `PUBLISH_TO_TESTPYPI=true`, check
-`pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ veto-mcp`,
+`pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ mcp-gateway-guard`,
 then set `PUBLISH_TO_PYPI=true` and re-run the failed/skipped `pypi` job
 (re-running a tagged workflow does not need a new tag).
 
@@ -62,13 +62,13 @@ then set `PUBLISH_TO_PYPI=true` and re-run the failed/skipped `pypi` job
 ```bash
 # Sigstore signature of a downloaded file:
 python -m pip install sigstore
-python -m sigstore verify github veto_mcp-X.Y.Z-py3-none-any.whl \
-  --bundle veto_mcp-X.Y.Z-py3-none-any.whl.sigstore.json \
+python -m sigstore verify github mcp_gateway_guard-X.Y.Z-py3-none-any.whl \
+  --bundle mcp_gateway_guard-X.Y.Z-py3-none-any.whl.sigstore.json \
   --repository vinayak533/mcp-gateway --ref refs/tags/vX.Y.Z
 
 # GitHub attestations (build provenance) of a file or the image:
-gh attestation verify veto_mcp-X.Y.Z-py3-none-any.whl --repo vinayak533/mcp-gateway
-gh attestation verify oci://ghcr.io/vinayak533/veto-mcp:X.Y.Z --repo vinayak533/mcp-gateway
+gh attestation verify mcp_gateway_guard-X.Y.Z-py3-none-any.whl --repo vinayak533/mcp-gateway
+gh attestation verify oci://ghcr.io/vinayak533/mcp-gateway-guard:X.Y.Z --repo vinayak533/mcp-gateway
 ```
 
 PyPI shows the PEP 740 attestations on each file's page ("Provenance").

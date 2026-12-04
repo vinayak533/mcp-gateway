@@ -1,4 +1,4 @@
-"""Phase 5: the tool index (with a fake embedder; the real model is in test_search_accuracy)."""
+"""The tool index (with a fake embedder; the real model is in test_search_accuracy)."""
 
 from __future__ import annotations
 

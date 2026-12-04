@@ -1,32 +1,32 @@
 #!/usr/bin/env node
-// `npx -y veto-mcp`: start the veto-mcp Python package through uvx (or pipx).
+// `npx -y mcp-gateway-guard`: start the mcp-gateway-guard Python package through uvx (or pipx).
 //
 // This package contains no gateway code. It runs
-//   uvx --from veto-mcp==<this version> veto-mcp <args>
+//   uvx --compile-bytecode --from mcp-gateway-guard==<this version> mcp-gateway-guard <args>
 // or, without uv,
-//   pipx run --spec veto-mcp==<this version> veto-mcp <args>
+//   pipx run --spec mcp-gateway-guard==<this version> mcp-gateway-guard <args>
 // with stdin/stdout/stderr passed straight through, so MCP clients that only
 // know how to launch npm packages get the same gateway, byte for byte.
 //
-// VETO_MCP_SPEC overrides what is installed (a version range, a local wheel,
+// MCP_GATEWAY_GUARD_SPEC overrides what is installed (a version range, a local wheel,
 // a git URL), for testing.
 "use strict";
 
 const { spawn } = require("node:child_process");
 const { version } = require("../package.json");
 
-const spec = process.env.VETO_MCP_SPEC || `veto-mcp==${version}`;
+const spec = process.env.MCP_GATEWAY_GUARD_SPEC || `mcp-gateway-guard==${version}`;
 const args = process.argv.slice(2);
 const runners = [
-  ["uvx", ["--from", spec, "veto-mcp", ...args]],
-  ["pipx", ["run", "--spec", spec, "veto-mcp", ...args]],
+  ["uvx", ["--compile-bytecode", "--from", spec, "mcp-gateway-guard", ...args]],
+  ["pipx", ["run", "--spec", spec, "mcp-gateway-guard", ...args]],
 ];
 
 function run(index) {
   if (index >= runners.length) {
     process.stderr.write(
-      "veto-mcp: needs uv (https://docs.astral.sh/uv/) or pipx to run the Python package.\n" +
-        "  Install uv, then run this again, or run `uvx veto-mcp` directly.\n",
+      "mcp-gateway-guard: needs uv (https://docs.astral.sh/uv/) or pipx to run the Python package.\n" +
+        "  Install uv, then run this again, or run `uvx mcp-gateway-guard` directly.\n",
     );
     process.exit(127);
   }
@@ -41,7 +41,7 @@ function run(index) {
       run(index + 1); // not installed: try the next runner
       return;
     }
-    process.stderr.write(`veto-mcp: could not run ${command}: ${error.message}\n`);
+    process.stderr.write(`mcp-gateway-guard: could not run ${command}: ${error.message}\n`);
     process.exit(1);
   });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

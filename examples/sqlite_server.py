@@ -1,7 +1,7 @@
 """Example downstream MCP server backed by SQLite, used for SQL-policy testing.
 
 ``run_query`` deliberately executes **any single SQL statement**, including
-writes. That is the point: it gives the gateway's SQL rule (Phase 7) something
+writes. That is the point: it gives the gateway's SQL rule something
 real to protect. Do not point it at a database you care about. In production the
 database should also use a read-only role; the gateway is one layer, not the
 only one.
@@ -197,6 +197,29 @@ def delete_note(note_id: int) -> DeleteResult:
         cur = conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
         conn.commit()
     return DeleteResult(deleted=cur.rowcount > 0)
+
+
+@mcp.resource(
+    "sqlite://schema",
+    name="schema",
+    description="The CREATE statements of every table in the database.",
+    mime_type="text/plain",
+)
+def schema_resource() -> str:
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
+        ).fetchall()
+    return ";\n\n".join(str(r[0]) for r in rows) + ";\n"
+
+
+@mcp.prompt(name="explore_table", description="Ask the assistant to explain one table.")
+def explore_table(table: str) -> str:
+    return (
+        f"Describe the {table!r} table of the sample database: its columns, what each "
+        "one holds, and five example rows (use a read-only SELECT with LIMIT 5)."
+    )
 
 
 def main() -> None:

@@ -1,4 +1,4 @@
-"""``veto-mcp policy suggest``: a draft allowlist learned from the audit log.
+"""``mcp-gateway-guard policy suggest``: a draft allowlist learned from the audit log.
 
 It reads the ``call`` entries (rotated files included, oldest first), groups
 them by tool, and writes one rule per tool that was actually called:
@@ -396,14 +396,15 @@ def suggest(
         span = f" ({stamps[0][:10]} to {stamps[-1][:10]})"
 
     head = [
-        f"Draft policy from `veto-mcp policy suggest` on {when:%Y-%m-%d}: {calls} call(s) to "
+        f"Draft policy from `mcp-gateway-guard policy suggest` on {when:%Y-%m-%d}: "
+        f"{calls} call(s) to "
         f"{len(chosen)} tool(s) in {source}{span}.",
         f"Project folder (for path rules): {project.as_posix()}",
         "",
         "REVIEW IT BEFORE USE. It allows what agents did, not what they should do.",
         f"{flagged} tool(s) are flagged `# REVIEW` and set to require_approval: they run",
         "commands, write SQL, touch files outside the project, or delete/send things.",
-        "Check each allow rule, then `veto-mcp policy test` it and copy it into place.",
+        "Check each allow rule, then `mcp-gateway-guard policy test` it and copy it into place.",
     ]
     text = "".join(f"# {line}".rstrip() + "\n" for line in head)
     text += "version: 1\ndefault: deny\n\n"

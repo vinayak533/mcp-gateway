@@ -1,4 +1,4 @@
-"""Policy firewall: deterministic, default-deny rule engine and rule types (Phase 7)."""
+"""Policy firewall: deterministic, default-deny rule engine and rule types."""
 
 from mcp_gateway.policy.engine import PolicyDecision, PolicyEngine
 from mcp_gateway.policy.models import Decision, PolicyConfig, ToolRule

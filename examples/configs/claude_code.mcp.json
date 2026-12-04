@@ -3,7 +3,8 @@
     "mcp-gateway": {
       "type": "stdio",
       "command": "/absolute/path/to/mcp-gateway/.venv/bin/python",
-      "args": ["-m", "mcp_gateway"]
+      "args": ["-m", "mcp_gateway"],
+      "alwaysLoad": true
     }
   }
 }

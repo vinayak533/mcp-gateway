@@ -1,4 +1,4 @@
-# Evaluation set for semantic tool search (Phase 5).
+# Evaluation set for semantic tool search.
 #
 # The catalog is the 10 real tools of the three example servers (loaded from
 # examples/*.py at eval time) plus the distractor tools below, which look like

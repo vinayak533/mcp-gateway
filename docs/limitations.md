@@ -13,7 +13,7 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   file editing, web fetch: Claude Code's `Bash`, `Edit` and `WebFetch`, for
   example), can do through them what the policy forbids, and none of it is
   checked or audited. `init` offers to make the gateway the client's only MCP
-  server, and `veto-mcp doctor` reports the bypasses it can see (other MCP
+  server, and `mcp-gateway-guard doctor` reports the bypasses it can see (other MCP
   entries, no client using the gateway, client shell tools, shell-like
   downstream servers); turning off the client's own tools is the client's
   setting, not the gateway's.
@@ -56,7 +56,7 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   elicitations approves everything. `terminal` and `web` approvals do not
   depend on the agent's client.
 - **The audit log is local; its hash chain shows edits, not every tampering.**
-  `veto-mcp audit verify` finds an entry changed, removed or inserted, and the
+  `mcp-gateway-guard audit verify` finds an entry changed, removed or inserted, and the
   oldest entries removed (other than by rotation). It finds
   the newest entries cut off, or the whole log rewritten, only against a hash
   you noted earlier and kept somewhere else (`verify --expect HASH`); entries
@@ -102,7 +102,9 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   half-open (slow-loris) connections stayed open for the whole test, though
   `/livez` and real calls kept answering. Keep it on loopback (the default) or
   behind a reverse proxy that times out slow clients.
-- Only `tools` are proxied. Downstream resources and prompts are not exposed.
+- Downstream resources and prompts are proxied (allowed per server, see
+  [policies.md](policies.md#resources-and-prompts)), but without approvals,
+  change notifications or subscriptions; sampling and roots are not proxied.
 - Elicitation approvals need a client that supports elicitation; otherwise the
   next configured method is used, and with none available the call is denied.
 - The terminal approver needs a controlling terminal, which GUI-launched
@@ -113,12 +115,3 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - `search_tools` in `audit-only` mode lists every tool, including ones the
   policy would deny, so that their use is logged; `dry-run` and `enforce` hide
   them.
-
-## Not done yet
-
-- A real-agent trial (Phase 12: 20 requests through Claude Code or Claude
-  Desktop) has to be run by a person; the requests and a scoring script are in
-  `evals/` and the procedure in [agents.md](agents.md).
-- The Docker image has not been built in this repository's own environment
-  (no Docker available where it was written); CI does not build it either.
-- Not published to PyPI.

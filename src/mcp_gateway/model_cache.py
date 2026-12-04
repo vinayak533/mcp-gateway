@@ -7,7 +7,7 @@ runs in the background and swaps semantic search in when it finishes.
 
 Progress goes to the log (stderr) as one line every few seconds, never as a
 progress bar: MCP clients collect a server's stderr line by line, and a bar
-would arrive as hundreds of fragments. ``veto-mcp models download`` draws a
+would arrive as hundreds of fragments. ``mcp-gateway-guard models download`` draws a
 real bar instead when stderr is a terminal.
 """
 
@@ -33,7 +33,7 @@ POLL_SECONDS = 0.25
 
 OFFLINE_HINT = (
     "Are you offline, or is huggingface.co blocked? Search matches keywords until the model "
-    "is available. It is tried again on the next start, or run `veto-mcp models download` "
+    "is available. It is tried again on the next start, or run `mcp-gateway-guard models download` "
     "when you are online."
 )
 

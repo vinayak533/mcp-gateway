@@ -1,4 +1,4 @@
-"""Score how an agent used the gateway, from the audit log (Phase 12).
+"""Score how an agent used the gateway, from the audit log.
 
 For every ``call`` entry it checks whether the agent followed the two-step
 flow: a ``search`` earlier in the log (since the previous call) whose results

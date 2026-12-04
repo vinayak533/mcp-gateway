@@ -1,25 +1,28 @@
-"""OpenTelemetry traces and metrics (optional: ``pip install 'veto-mcp[otel]'``).
+"""OpenTelemetry traces and metrics (optional: ``pip install 'mcp-gateway-guard[otel]'``).
 
 Off by default. With ``telemetry.otel.enabled: true`` the gateway exports over
 OTLP/HTTP to ``telemetry.otel.endpoint`` (or wherever the standard
 ``OTEL_EXPORTER_OTLP_*`` variables point):
 
 Traces
-    ``veto.search_tools`` and ``veto.call_tool`` per request, with child spans
-    ``veto.policy``, ``veto.approval`` and ``veto.downstream.call``. The MCP SDK
-    (which depends on ``opentelemetry-api``) adds its own spans and carries
+    ``mcp_gateway_guard.search_tools`` and ``mcp_gateway_guard.call_tool`` per
+    request, with child spans ``mcp_gateway_guard.policy``,
+    ``mcp_gateway_guard.approval`` and ``mcp_gateway_guard.downstream.call``. The
+    MCP SDK (which depends on ``opentelemetry-api``) adds its own spans and carries
     W3C trace context in ``_meta``: an agent that sends a ``traceparent`` gets
     the gateway's spans in its trace, and downstream servers get the gateway's.
 Metrics
-    ``veto.tool_calls`` and ``veto.tool_call.duration`` by server, decision
-    and status; ``veto.searches`` and ``veto.search.duration`` by mode; and
+    ``mcp_gateway_guard.tool_calls`` and ``mcp_gateway_guard.tool_call.duration``
+    by server, decision and status; ``mcp_gateway_guard.searches`` and
+    ``mcp_gateway_guard.search.duration`` by mode; and
     gauges read from the live status: gateway health, each downstream
     server's state, failures in a row and restarts, pending approvals.
 
 What is never exported: tool arguments, results, approval answers or any
 configured secret. Attributes are the tool name, server, decision, status,
 rule, check and correlation id, the same fields as the audit entry's header,
-so a trace and an audit entry can be matched by ``veto.correlation_id``.
+so a trace and an audit entry can be matched by
+``mcp_gateway_guard.correlation_id``.
 
 Without the extra (or with it disabled) every method here is a cheap no-op,
 using the no-op tracer and meter of ``opentelemetry-api``.
@@ -78,23 +81,27 @@ class Telemetry:
         self._snapshot: Snapshot | None = None
         if not self.enabled or settings is None:
             self.tracer: trace.Tracer = trace.NoOpTracer()
-            self.meter: otel_metrics.Meter = otel_metrics.NoOpMeter("veto-mcp")
+            self.meter: otel_metrics.Meter = otel_metrics.NoOpMeter("mcp-gateway-guard")
         else:
             self.tracer, self.meter = self._providers(
                 settings, span_exporter, metric_reader, set_global
             )
             set_trace_id_source(current_trace_ids)
         self._calls = self.meter.create_counter(
-            "veto.tool_calls", unit="{call}", description="call_tool requests, by outcome"
+            "mcp_gateway_guard.tool_calls",
+            unit="{call}",
+            description="call_tool requests, by outcome",
         )
         self._call_duration = self.meter.create_histogram(
-            "veto.tool_call.duration", unit="s", description="call_tool time in the gateway"
+            "mcp_gateway_guard.tool_call.duration",
+            unit="s",
+            description="call_tool time in the gateway",
         )
         self._searches = self.meter.create_counter(
-            "veto.searches", unit="{search}", description="search_tools requests"
+            "mcp_gateway_guard.searches", unit="{search}", description="search_tools requests"
         )
         self._search_duration = self.meter.create_histogram(
-            "veto.search.duration", unit="s", description="search_tools time"
+            "mcp_gateway_guard.search.duration", unit="s", description="search_tools time"
         )
 
     # -- setup -------------------------------------------------------------- #
@@ -157,8 +164,8 @@ class Telemetry:
             base or "the OTEL_EXPORTER_OTLP_* endpoint (default http://localhost:4318)",
         )
         return (
-            tracer_provider.get_tracer("veto-mcp", __version__),
-            meter_provider.get_meter("veto-mcp", __version__),
+            tracer_provider.get_tracer("mcp-gateway-guard", __version__),
+            meter_provider.get_meter("mcp-gateway-guard", __version__),
         )
 
     def observe(self, snapshot: Snapshot) -> None:
@@ -193,19 +200,27 @@ class Telemetry:
 
         meter = self.meter
         meter.create_observable_gauge(
-            "veto.health", [health], description="1 for the gateway's current health state"
+            "mcp_gateway_guard.health",
+            [health],
+            description="1 for the gateway's current health state",
         )
         meter.create_observable_gauge(
-            "veto.downstream.up", [servers_up], description="1 if the server is connected"
+            "mcp_gateway_guard.downstream.up",
+            [servers_up],
+            description="1 if the server is connected",
         )
         meter.create_observable_gauge(
-            "veto.downstream.failures",
+            "mcp_gateway_guard.downstream.failures",
             [server_failures],
             unit="{attempt}",
             description="connection attempts that failed in a row",
         )
-        meter.create_observable_counter("veto.downstream.restarts", [restarts], unit="{restart}")
-        meter.create_observable_gauge("veto.approvals.pending", [pending], unit="{approval}")
+        meter.create_observable_counter(
+            "mcp_gateway_guard.downstream.restarts", [restarts], unit="{restart}"
+        )
+        meter.create_observable_gauge(
+            "mcp_gateway_guard.approvals.pending", [pending], unit="{approval}"
+        )
 
     def shutdown(self) -> None:
         """Flush and stop the exporters (bounded by ``EXPORT_TIMEOUT_SECONDS`` each)."""
@@ -245,7 +260,7 @@ class Telemetry:
             for key in ("decision", "status", "rule", "check", "server", "approver"):
                 value = record.get(key)
                 if value is not None:
-                    span.set_attribute(f"veto.{key}", str(value))
+                    span.set_attribute(f"mcp_gateway_guard.{key}", str(value))
             if status in FAILURE_STATUSES:
                 span.set_status(Status(StatusCode.ERROR, status))
 
@@ -254,8 +269,8 @@ class Telemetry:
         self._search_duration.record(duration_ms / 1000, {"mode": mode})
         span = trace.get_current_span()
         if span.is_recording():
-            span.set_attribute("veto.search.mode", mode)
-            span.set_attribute("veto.search.results", results)
+            span.set_attribute("mcp_gateway_guard.search.mode", mode)
+            span.set_attribute("mcp_gateway_guard.search.results", results)
 
 
 def current_trace_ids() -> tuple[str, str] | None:

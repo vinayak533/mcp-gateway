@@ -1,4 +1,4 @@
-"""``veto-mcp policy test`` and ``policy explain``: check a policy without running it.
+"""``mcp-gateway-guard policy test`` and ``policy explain``: check a policy without running it.
 
 A test file lists sample calls and the verdict each must get::
 

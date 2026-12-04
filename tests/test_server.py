@@ -109,7 +109,7 @@ async def note_count(client: Client) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Phase 6: the two tools, search then call, for all three servers
+# The two tools, search then call, for all three servers
 # --------------------------------------------------------------------------- #
 async def test_exposes_exactly_two_tools_with_descriptions(examples: LoadedConfig) -> None:
     async with gateway(examples) as gw, Client(gw.build_server()) as client:
@@ -209,7 +209,7 @@ async def test_schema_defaults_are_filled_before_the_policy(examples: LoadedConf
 
 
 # --------------------------------------------------------------------------- #
-# Phase 7: the firewall in the loop
+# The firewall in the loop
 # --------------------------------------------------------------------------- #
 async def test_policy_denials(examples: LoadedConfig) -> None:
     async with gateway(examples) as gw, Client(gw.build_server()) as client:
@@ -340,7 +340,7 @@ async def test_dry_run_forwards_nothing_and_reports_the_verdict(
 
 
 # --------------------------------------------------------------------------- #
-# Phase 8: approvals
+# Approvals
 # --------------------------------------------------------------------------- #
 NOTE = {"title": "from test", "body": "hello"}
 
@@ -672,7 +672,7 @@ async def test_a_silent_rug_pull_between_approval_rounds_voids_the_approval(
 
 
 # --------------------------------------------------------------------------- #
-# Phase 9: everything is audited
+# Everything is audited
 # --------------------------------------------------------------------------- #
 async def test_every_call_is_audited_once_with_forward_first(examples: LoadedConfig) -> None:
     async with (
@@ -735,7 +735,7 @@ async def test_status_resource(examples: LoadedConfig) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Phase 10: hostile downstream servers and fail-closed behaviour
+# Hostile downstream servers and fail-closed behaviour
 # --------------------------------------------------------------------------- #
 EVIL_POLICY = """
 rules:
@@ -1107,7 +1107,7 @@ async def test_downstream_crash_is_an_error_not_a_crash(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Phase 10: Streamable HTTP needs the token
+# Streamable HTTP needs the token
 # --------------------------------------------------------------------------- #
 def free_port() -> int:
     with socket.socket() as sock:

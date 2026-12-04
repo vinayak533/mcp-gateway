@@ -115,7 +115,7 @@ cases:
   - {id: allowlist-plain, tool: db.strict_query, args: {sql: "SELECT a, count(*) FROM t GROUP BY a"}, expect: allow}
   - {id: allowlist-udf-allowed-in-denylist, tool: db.query, args: {sql: "SELECT my_udf(1)"}, expect: allow, why: The denylist only stops known-dangerous functions.}
 
-  # --- Added by the end-to-end audit (E2E_REPORT.md, F-008 to F-011) ----------
+  # --- Added by the end-to-end audit (F-008 to F-011) ----------
   # T-SQL runs statements one after another with no separator. sqlglot reads the
   # second statement's keyword as an alias, so the tree is one harmless SELECT.
   - {id: e2e-tsql-select-then-delete, tool: ms.strict_query, args: {sql: "SELECT 1 DELETE FROM users"}, expect: deny, check: sql, why: "Parsed as SELECT 1 AS [DELETE] FROM users; SQL Server runs a SELECT and a DELETE."}

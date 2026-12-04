@@ -22,17 +22,19 @@ import socket
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.abc
-import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from mcp_gateway.approval import ApprovalOutcome, ApprovalRequest
+
+if TYPE_CHECKING:
+    import uvicorn
 
 log = logging.getLogger(__name__)
 
@@ -99,12 +101,20 @@ class _Waiting:
     approved: bool = False
 
 
-class _QuietServer(uvicorn.Server):
-    """uvicorn without its signal handlers: Ctrl+C belongs to the gateway, not the page."""
+def quiet_uvicorn(config: uvicorn.Config) -> uvicorn.Server:
+    """uvicorn without its signal handlers: Ctrl+C belongs to the gateway (see
+    :mod:`mcp_gateway.shutdown`), not to the page or the HTTP transport.
 
-    @contextlib.contextmanager
-    def capture_signals(self) -> Iterator[None]:
-        yield
+    uvicorn is imported on first use: a stdio gateway without the web page never
+    needs it, and a stdio start's time to the MCP handshake is what clients wait on."""
+    import uvicorn  # noqa: PLC0415
+
+    class _QuietServer(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self) -> Iterator[None]:
+            yield
+
+    return _QuietServer(config)
 
 
 class WebApprover:
@@ -130,6 +140,8 @@ class WebApprover:
     ) -> None:
         """Run the page until cancelled. Use ``await tg.start(approver.serve)``."""
         listener = self._listen()
+        import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
+
         config = uvicorn.Config(
             self.app(),
             host=self.host,
@@ -138,7 +150,7 @@ class WebApprover:
             access_log=False,
             lifespan="off",
         )
-        server = _QuietServer(config)
+        server = quiet_uvicorn(config)
         async with anyio.create_task_group() as tg:
             tg.start_soon(server.serve, [listener])
             with anyio.fail_after(10):

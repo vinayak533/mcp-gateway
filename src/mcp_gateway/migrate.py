@@ -1,4 +1,4 @@
-"""``veto-mcp migrate``: bring gateway.yaml and policies.yaml to the current schema.
+"""``mcp-gateway-guard migrate``: bring gateway.yaml and policies.yaml to the current schema.
 
 Both files carry ``version:`` (:data:`~mcp_gateway.config.CONFIG_VERSION`).
 A file without one predates versioning and is version 1 in content; migrating
@@ -69,8 +69,8 @@ def _declared(path: Path, data: Mapping[str, Any], where: str = "") -> int | Non
         raise ConfigError(
             path,
             [
-                f"{where}version: {version} is newer than this veto-mcp understands "
-                f"({CONFIG_VERSION}); upgrade veto-mcp instead"
+                f"{where}version: {version} is newer than this mcp-gateway-guard understands "
+                f"({CONFIG_VERSION}); upgrade mcp-gateway-guard instead"
             ],
         )
     return version

@@ -4,8 +4,10 @@ All paths are relative to a root directory, ``$FILE_SERVER_ROOT`` (default:
 ``<project>/.cache/examples/files``), which is created and seeded with a
 sample file on first start.
 
+The same files are offered as resources (``files://index``, ``files://{name}``).
+
 The server confines itself to that root (it resolves every path and refuses
-anything outside it). The gateway's path rule (Phase 7) is a second,
+anything outside it). The gateway's path rule is a second,
 independent check in front of it: defence in depth, not a replacement.
 
 Run over stdio (default) or Streamable HTTP::
@@ -143,6 +145,32 @@ def write_file(path: str, content: str, overwrite: bool = False) -> WriteResult:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
     return WriteResult(path=_rel(base, target), bytes_written=len(data), created=not existed)
+
+
+# Resources: the same files, for clients that attach files as context
+# (resources/list, resources/read). Read-only.
+@mcp.resource(
+    "files://index",
+    name="index",
+    description="The files at the top of the sandbox, one per line.",
+    mime_type="text/plain",
+)
+def index_resource() -> str:
+    return "\n".join(e.name for e in list_directory(".") if e.kind == "file")
+
+
+@mcp.resource(
+    "files://{name}",
+    name="file",
+    description="A text file at the top of the sandbox, by name.",
+    mime_type="text/plain",
+)
+def file_resource(name: str) -> str:
+    _, target = resolve_inside(name)
+    if not target.is_file():
+        raise ToolError(f"no such file: {name!r}")
+    with target.open("rb") as fh:
+        return fh.read(MAX_READ_BYTES).decode("utf-8", errors="replace")
 
 
 def main() -> None:

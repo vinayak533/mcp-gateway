@@ -211,6 +211,60 @@ class RestartPolicy(_Strict):
 # Keys of a server entry that fall back to the top-level ``defaults`` block.
 _DEFAULTED_KEYS = ("timeouts", "restart", "health_check_seconds")
 
+PACKAGE_RUNNER_CONNECT_SECONDS = 180.0
+"""The least ``connect_seconds`` for a server started through a package runner.
+
+``npx -y``, ``uvx`` and the like download and install the server on its first
+start, which can take minutes. Stopping one at the usual 30 s does lasting
+harm: npx killed mid-install leaves ``_npx/<hash>`` without a package.json,
+and every later start fails at once until that folder is deleted (seen in
+a clean-room ``mcp-gateway-guard init --discover``). A ``connect_seconds`` on the
+server's own entry still wins."""
+
+_RUNNERS = frozenset({"npx", "pnpx", "bunx", "uvx", "pipx", "deno"})
+_RUNNER_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "docker": frozenset({"run"}),
+    "podman": frozenset({"run"}),
+    "pnpm": frozenset({"dlx"}),
+    "yarn": frozenset({"dlx"}),
+    "bun": frozenset({"x"}),
+    "uv": frozenset({"tool"}),
+}
+
+
+def launches_package(command: object, args: object) -> bool:
+    """Whether a stdio command fetches its server on first start (``npx -y ...``)."""
+    if not isinstance(command, str):
+        return False
+    name = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        name = name.removesuffix(suffix)
+    if name in _RUNNERS:
+        return True
+    subcommands = _RUNNER_SUBCOMMANDS.get(name)
+    if subcommands is None or not isinstance(args, list):
+        return False
+    first = next((a for a in args if isinstance(a, str) and not a.startswith("-")), None)
+    return first in subcommands
+
+
+def _runner_connect_floor(entry: Mapping[str, Any], merged: dict[str, Any]) -> None:
+    """Raise ``connect_seconds`` to :data:`PACKAGE_RUNNER_CONNECT_SECONDS` for a
+    package-runner server whose own entry does not set it."""
+    own = entry.get("timeouts")
+    if isinstance(own, dict) and "connect_seconds" in own:
+        return
+    if merged.get("transport") != "stdio":
+        return
+    if not launches_package(merged.get("command"), merged.get("args")):
+        return
+    timeouts = merged.get("timeouts")
+    timeouts = dict(timeouts) if isinstance(timeouts, dict) else {}
+    current = timeouts.get("connect_seconds", 30.0)
+    if isinstance(current, int | float) and current < PACKAGE_RUNNER_CONNECT_SECONDS:
+        timeouts["connect_seconds"] = PACKAGE_RUNNER_CONNECT_SECONDS
+        merged["timeouts"] = timeouts
+
 
 class ServerDefaults(_Strict):
     timeouts: Timeouts = Field(default_factory=Timeouts)
@@ -337,7 +391,7 @@ BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages
 
 
 class SearchSettings(_Strict):
-    """Semantic tool search (Phase 5). Defaults come from docs/search-eval.md."""
+    """Semantic tool search. Defaults come from docs/search-eval.md."""
 
     model: str = Field(DEFAULT_MODEL, description="FastEmbed model name.")
     query_prefix: str = Field(
@@ -402,7 +456,7 @@ class WebApprovalSettings(_Strict):
 
 
 class ApprovalSettings(_Strict):
-    """Human approval for ``require_approval`` rules (Phase 8)."""
+    """Human approval for ``require_approval`` rules."""
 
     methods: Annotated[list[ApprovalMethod], Field(min_length=1)] = Field(
         default_factory=lambda: list(DEFAULT_APPROVAL_METHODS),
@@ -420,7 +474,7 @@ class ApprovalSettings(_Strict):
 
 
 class AuditSettings(_Strict):
-    """Structured JSON audit log (Phase 9)."""
+    """Structured JSON audit log."""
 
     path: Path = Field(
         Path("logs/audit.jsonl"),
@@ -443,7 +497,7 @@ class AuditSettings(_Strict):
 
 
 class LimitSettings(_Strict):
-    """Size limits (Phase 10). Oversized arguments are denied; oversized results are cut."""
+    """Size limits. Oversized arguments are denied; oversized results are cut."""
 
     max_argument_bytes: Annotated[int, Field(ge=1024)] = 256 * 1024
     max_result_bytes: Annotated[int, Field(ge=1024)] = 1024 * 1024
@@ -517,7 +571,7 @@ class ServeSettings(_Strict):
         return self
 
 
-OTEL_EXTRA_HINT = "pip install 'veto-mcp[otel]'"
+OTEL_EXTRA_HINT = "pip install 'mcp-gateway-guard[otel]'"
 
 
 def otel_installed() -> bool:
@@ -544,7 +598,7 @@ class OtelSettings(_Strict):
             "standard OTEL_EXPORTER_OTLP_* environment variables."
         ),
     )
-    service_name: Annotated[str, Field(min_length=1, max_length=100)] = "veto-mcp"
+    service_name: Annotated[str, Field(min_length=1, max_length=100)] = "mcp-gateway-guard"
     metric_interval_seconds: Annotated[float, Field(ge=1, le=3600)] = 30.0
 
     @model_validator(mode="after")
@@ -615,6 +669,7 @@ class GatewayConfig(_Strict):
                     merged[key] = {**base, **(own or {})}
                 elif own is None:
                     merged[key] = base
+            _runner_connect_floor(entry, merged)
             servers.append(merged)
         return {**data, "servers": servers}
 
@@ -940,12 +995,13 @@ def check_version(path: Path, data: Mapping[str, Any], where: str = "") -> None:
         raise ConfigError(
             path,
             [
-                f"{key}: this file is version {version}, but this veto-mcp reads version "
-                f"{CONFIG_VERSION}; upgrade veto-mcp"
+                f"{key}: this file is version {version}, but this mcp-gateway-guard reads version "
+                f"{CONFIG_VERSION}; upgrade mcp-gateway-guard"
             ],
         )
     raise ConfigError(
-        path, [f"{key}: must be {CONFIG_VERSION} (run `veto-mcp migrate` to update the file)"]
+        path,
+        [f"{key}: must be {CONFIG_VERSION} (run `mcp-gateway-guard migrate` to update the file)"],
     )
 
 

@@ -14,4 +14,4 @@
 | [testing.md](testing.md) | how the firewall is proven: property tests, fuzzers, bypass corpus, invariants, mutation testing |
 | [search-eval.md](search-eval.md) | generated: tool-search accuracy at 50 / 200 / 1000 tools (semantic, keyword, hybrid), and bge-small vs bge-base |
 | [benchmarks.md](benchmarks.md) | generated: cold start, index build, search latency, per-call overhead, policy check cost |
-| [roadmap.md](roadmap.md) | the phase-by-phase build plan, with what is done and what is left |
+| [agent-trial.md](agent-trial.md) | 20 requests through a real Claude Code agent, over stdio and HTTP |

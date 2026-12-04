@@ -1,6 +1,6 @@
-"""Search-accuracy regression test (Phase 11) with the real, configured model.
+"""Search-accuracy regression test with the real, configured model.
 
-Fails if top-3 accuracy on evals/tool_search.yaml drops below the Phase 5
+Fails if top-3 accuracy on evals/tool_search.yaml drops below its
 target, or if the default threshold starts hiding the right tool too often.
 The full report (both models, latency, memory) is `make eval-search`.
 """

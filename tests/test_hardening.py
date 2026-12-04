@@ -1,4 +1,4 @@
-"""Phase 3 (security completion), the parts that need no running gateway: what search
+"""Hardening checks that need no running gateway: what search
 may offer, the SQL allowlist and dialect pinning, path edge cases on Windows."""
 
 from __future__ import annotations

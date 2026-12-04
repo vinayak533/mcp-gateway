@@ -1,4 +1,4 @@
-"""Phase 8: approval methods (fake, terminal, web, elicitation bookkeeping)."""
+"""Approval methods (fake, terminal, web, elicitation bookkeeping)."""
 
 from __future__ import annotations
 

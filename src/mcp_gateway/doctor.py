@@ -1,4 +1,4 @@
-"""``veto-mcp doctor``: is this gateway set up right, and can the agent get around it?
+"""``mcp-gateway-guard doctor``: is this gateway set up right, and can the agent get around it?
 
 Each check is independent and returns a :class:`Check` (ok, warn, fail or
 skip) with what was found and, when something is wrong, what to do. Output
@@ -73,7 +73,7 @@ def check_python() -> Check:
         "Python",
         "ok" if ok else "fail",
         f"Python {version} ({sys.executable})",
-        fix=None if ok else "veto-mcp needs Python 3.11 or newer",
+        fix=None if ok else "mcp-gateway-guard needs Python 3.11 or newer",
     )
 
 
@@ -90,7 +90,7 @@ def check_config(
                 "fail",
                 "the configuration does not load, so the gateway will not start",
                 details=[str(exc)],
-                fix="fix the problems above (`veto-mcp migrate` if it is about `version`)",
+                fix="fix the problems above (`mcp-gateway-guard migrate` if it is about `version`)",
             ),
             None,
         )
@@ -121,7 +121,7 @@ def check_config(
         fix = "set `policy: {mode: enforce}` in gateway.yaml when you are done observing"
     elif not cfg.servers:
         status, summary = "warn", "valid, but there are no downstream servers"
-        fix = "`veto-mcp init` imports the servers your MCP clients already use"
+        fix = "`mcp-gateway-guard init` imports the servers your MCP clients already use"
     elif loaded.policy_source == "none":
         status, summary = "warn", "valid; no policy file, so every call needs approval"
         fix = "write policies.yaml next to gateway.yaml to allow the tools you trust"
@@ -224,7 +224,7 @@ def check_model(cfg: GatewayConfig) -> Check:
             "warn",
             f"{model} is not downloaded yet; search matches keywords until it is",
             details=[f"cache: {cache}", "the gateway downloads it in the background on start"],
-            fix="`veto-mcp models download` fetches it now, with progress",
+            fix="`mcp-gateway-guard models download` fetches it now, with progress",
         )
     return Check(
         "model",
@@ -232,7 +232,7 @@ def check_model(cfg: GatewayConfig) -> Check:
         "warn",
         f"{model} is not downloaded and search.allow_download is false: keyword search only",
         details=[f"cache: {cache}"],
-        fix="`veto-mcp models download`",
+        fix="`mcp-gateway-guard models download`",
     )
 
 
@@ -278,7 +278,7 @@ def _writable_by_others(path: Path) -> bool:
 def _can_write_in(folder: Path) -> bool:
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=folder, prefix=".veto-doctor-"):
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".mcp-gateway-guard-doctor-"):
             pass
     except OSError:
         return False
@@ -328,7 +328,7 @@ def check_permissions(loaded: LoadedConfig) -> Check:
 
 
 def check_audit_chain(path: Path) -> Check:
-    """The audit log's hash chain (``veto-mcp audit verify``), if there is a log yet."""
+    """The audit log's hash chain (``mcp-gateway-guard audit verify``), if there is a log yet."""
     from mcp_gateway.audit import verify_chain  # noqa: PLC0415
 
     try:
@@ -345,7 +345,7 @@ def check_audit_chain(path: Path) -> Check:
             "fail",
             f"the hash chain is broken: {report.problems[0]}",
             details,
-            fix="entries were changed, removed or inserted; run `veto-mcp audit verify`",
+            fix="entries were changed, removed or inserted; run `mcp-gateway-guard audit verify`",
         )
     summary = f"hash chain intact ({report.entries} entries)"
     if report.unchained:
@@ -411,8 +411,8 @@ def _launch_checks(config: clients.ConfigFile, entries: Sequence[Mapping[str, An
             "fail",
             broken,
             details=[str(config.path)],
-            fix=f"`veto-mcp install --client {config.client.id}` writes a working entry "
-            "(run it with the veto-mcp you want the client to use)",
+            fix=f"`mcp-gateway-guard install --client {config.client.id}` writes a working entry "
+            "(run it with the mcp-gateway-guard you want the client to use)",
         )
         for broken in map(_dead_launch, entries)
         if broken is not None
@@ -448,8 +448,9 @@ def check_bypass(
                     )
                     + ", ".join(others),
                     details=[str(config.path)],
-                    fix="`veto-mcp init` imports them into the gateway and makes it the only "
-                    "entry (undo with `veto-mcp undo`)",
+                    fix="`mcp-gateway-guard init` imports them into the gateway "
+                    "and makes it the only "
+                    "entry (undo with `mcp-gateway-guard undo`)",
                 )
             )
     for error in discovery.errors:
@@ -462,7 +463,8 @@ def check_bypass(
                 "Clients",
                 "warn",
                 "no MCP client config starts the gateway yet",
-                fix="`veto-mcp install --client <name>` (claude-desktop, claude-code, cursor, "
+                fix="`mcp-gateway-guard install --client <name>` "
+                "(claude-desktop, claude-code, cursor, "
                 "vscode, windsurf, zed, cline)",
             ),
         )
@@ -583,7 +585,7 @@ MARK = {"ok": "[ ok ]", "warn": "[warn]", "fail": "[FAIL]", "skip": "[ -- ]"}
 
 
 def render(checks: Sequence[Check], out: TextIO) -> None:
-    out.write(f"veto-mcp {__version__} doctor\n\n")
+    out.write(f"mcp-gateway-guard {__version__} doctor\n\n")
     for check in checks:
         out.write(f"{MARK[check.status]} {check.title}: {check.summary}\n")
         for line in check.details:

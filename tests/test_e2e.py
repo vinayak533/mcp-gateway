@@ -1,4 +1,4 @@
-"""Phase 11/12: the real gateway process over stdio, driven by an MCP client the
+"""The real gateway process over stdio, driven by an MCP client the
 way an agent would: search first, then call; a blocked request; an approval.
 
 Uses `python -m mcp_gateway` exactly as Claude Desktop / Claude Code launch it,
