@@ -66,6 +66,8 @@ _PERCENT_ESCAPE = re.compile(r"%(?:[0-9A-Fa-f]{2}|[uU][0-9A-Fa-f]{4})")
 # $NAME, ${NAME}, $(command), a backtick, %NAME%.
 _VARIABLE = re.compile(r"\$[A-Za-z_{(]|`|%[A-Za-z_][A-Za-z0-9_()]*%")
 _DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?![\\/])")
+_DRIVE_ABSOLUTE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS = os.name == "nt"
 _SEGMENTS = re.compile(r"[\\/]+")
 _WINDOWS_DEVICES = frozenset(
     {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"}
@@ -179,6 +181,10 @@ def check_path(rule: PathRule, value: object) -> str | None:
         return trick
     if _DRIVE_RELATIVE.match(normalized):
         return "drive-relative paths ('C:name') are not allowed: use 'C:\\name' or a relative path"
+    if not _WINDOWS and _DRIVE_ABSOLUTE.match(normalized):
+        # On POSIX "C:/x" is a folder named "C:" under the base dir; a server that
+        # reads it the Windows way opens another drive. Neither reading is wanted.
+        return "Windows drive paths ('C:\\...') are not allowed on this system"
     if _starts_at_home(normalized):
         return "'~' (home folder) paths are not allowed"
     odd = _odd_whitespace(value) or _odd_whitespace(normalized)
@@ -191,8 +197,13 @@ def check_path(rule: PathRule, value: object) -> str | None:
         return stripped
 
     # Every reading must land inside: the path as written and, if NFKC changes it,
-    # as a normalising server would read it.
-    for reading in dict.fromkeys((value, normalized)):
+    # as a normalising server would read it. On POSIX "\" is a name character to
+    # pathlib but a separator to many servers, so read it that way as well
+    # (Windows already does).
+    readings = dict.fromkeys((value, normalized))
+    if not _WINDOWS:
+        readings |= dict.fromkeys(r.replace("\\", "/") for r in tuple(readings))
+    for reading in readings:
         candidate = Path(reading)
         if not candidate.is_absolute():
             candidate = rule.base_dir / candidate
