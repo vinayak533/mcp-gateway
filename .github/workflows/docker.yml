@@ -107,7 +107,10 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/metrics)" = 401
           docker stop --time 30 gw
           test "$(docker inspect -f '{{.State.ExitCode}}' gw)" = 0
-          docker logs gw 2>&1 | grep -q '"mcp-gateway-guard: stopping (signal SIGTERM)"'
+          # Capture first: `docker logs | grep -q` fails with 141 under pipefail when
+          # grep exits on its match while docker logs is still writing (SIGPIPE).
+          logs="$(docker logs gw 2>&1)"
+          grep -qF '"mcp-gateway-guard: stopping (signal SIGTERM)"' <<<"$logs"
 
       - name: Container logs
         if: failure()
