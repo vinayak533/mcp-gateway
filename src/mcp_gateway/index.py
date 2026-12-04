@@ -87,7 +87,10 @@ class Embedder(Protocol):
 def _normalise(vectors: Vectors) -> Vectors:
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
-    return (vectors / norms).astype(np.float32, copy=False)
+    # Annotated, not returned directly: numpy 2.4's stubs (the lock's pick for
+    # Python 3.11) type the division as Any, which --strict rejects on return.
+    normalised: Vectors = (vectors / norms).astype(np.float32, copy=False)
+    return normalised
 
 
 def _stack(rows: Iterable[Any], dim_hint: int = 0) -> Vectors:
