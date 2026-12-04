@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -669,7 +669,7 @@ wheels = [
 
 [[package]]
 name = "cyclonedx-bom"
-version = "8.0.1"
+version = "9.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "chardet" },
@@ -678,9 +678,9 @@ dependencies = [
     { name = "packaging" },
     { name = "pip-requirements-parser" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4d/20/f17c18aadc522a0ff1c12692c45218d7cca4417798864c6b345f98c44459/cyclonedx_bom-8.0.1.tar.gz", hash = "sha256:a32c8bb2c4b436e0d6b7ee3b9f0899efdfc91e8f5d9652975467d31e4c20b900", size = 4423291, upload-time = "2026-11-04T13:40:21.794Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4a/ff/af369af6c01772418a975052ed7f91ad4ef35d9c78e19a0e5b6747628b44/cyclonedx_bom-9.0.1.tar.gz", hash = "sha256:1647265d0d8471b561ed86d61eb8a99ae873b25736fbda754c5702daeac5ecb8", size = 4426705, upload-time = "2026-11-30T16:18:51.053Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/85/3c/fd91f7bf66f7b5d79a8353b7a962a78a444799664c4726eac8c4ebd8c00c/cyclonedx_bom-8.0.1-py3-none-any.whl", hash = "sha256:b91ac00e0d031aaee0bc69fd3851384b2c36e569859df13b2a564b5d2d67aab3", size = 61664, upload-time = "2026-11-04T13:40:19.864Z" },
+    { url = "https://files.pythonhosted.org/packages/33/44/18aca1d9716d3836ccb8b165d12f3546758e8725f0a7e581d5adf1fa82e3/cyclonedx_bom-9.0.1-py3-none-any.whl", hash = "sha256:af0668d3a3e737fc06c5b37b674ca9ac74fd3453a09e62f379a9f0e1119ef86d", size = 62290, upload-time = "2026-11-30T16:18:49.286Z" },
 ]
 
 [[package]]
@@ -1522,7 +1522,7 @@ otel = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.16,<5" },
-    { name = "cyclonedx-bom", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
+    { name = "cyclonedx-bom", marker = "extra == 'dev'", specifier = ">=8.0,<10" },
     { name = "fastembed", specifier = ">=0.9.1,<0.10" },
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170,<7" },

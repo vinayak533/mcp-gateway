@@ -57,7 +57,7 @@ dev = [
     "opentelemetry-sdk>=1.45,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.45,<2",
     # CycloneDX SBOMs of the release (make sbom, release workflow).
-    "cyclonedx-bom>=8.0,<9",
+    "cyclonedx-bom>=8.0,<10",
     "pytest>=9.2,<10",
     "pytest-asyncio>=1.4,<2",
     "ruff>=0.17.4,<0.18",
