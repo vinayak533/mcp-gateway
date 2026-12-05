@@ -8,9 +8,16 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+### Added
+- A recordable 30-second demo: `docs/demo/demo.tape` for VHS, recorded with
+  `make demo` / `.\make.ps1 demo` (a clear message and exit status 1 when VHS
+  is not installed). It runs against the example SQLite server with a
+  throwaway configuration in a temporary folder, and `tests/test_demo.py`
+  replays its commands without VHS. See `docs/demo/README.md`.
+
 ### Documentation
-- The README states the exact test count (1732 test cases from 534 test
-  functions) instead of "1,700+", with the command that measures it.
+- The README states the exact test count instead of "1,700+", with the
+  command that measures it.
   `docs/testing.md` explains what the count includes, and its bypass-corpus
   table now matches the corpus (336 cases).
 
