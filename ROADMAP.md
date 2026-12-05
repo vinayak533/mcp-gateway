@@ -91,7 +91,7 @@ A 30-second demo that a visitor understands without reading.
 **Done when:** the tape runs end to end without manual steps and every
 command in it succeeds against the example servers.
 
-### [ ] 1.3 "How it compares" page
+### [x] 1.3 "How it compares" page
 
 People will ask "why not X?". Answer first, and honestly.
 
@@ -395,6 +395,6 @@ stable.
 
 | Phase | Tasks | Done |
 | --- | --- | --- |
-| 1. Credibility | 1.1-1.6 | 2 / 6 |
+| 1. Credibility | 1.1-1.6 | 3 / 6 |
 | 2. Security and scale | 2.1-2.7 | 0 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |
