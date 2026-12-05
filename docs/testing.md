@@ -126,7 +126,9 @@ and keeps any failure it finds as an artifact.
 
 `bypass-corpus/` holds attack payloads with the verdict each must get, plus
 cases that must stay allowed, so a firewall that refuses everything fails too.
-See [its README](../bypass-corpus/README.md) for the format.
+See [its README](../bypass-corpus/README.md) for the format, and
+[CONTRIBUTING.md](../bypass-corpus/CONTRIBUTING.md) to add a case. Bypasses that
+get through are reported privately: [SECURITY.md](../SECURITY.md#bypass-challenge).
 
 | file | cases | attacks | must stay allowed |
 | --- | --- | --- | --- |

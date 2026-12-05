@@ -51,6 +51,10 @@ ends the value.
 
 ## When to add a case
 
+Step by step, for a first case: [CONTRIBUTING.md](CONTRIBUTING.md). A payload
+that gets through is reported privately first
+([SECURITY.md](../SECURITY.md#bypass-challenge)).
+
 Whenever a bypass is found, suspected, or reported, add the payload here
 first (it fails), then fix the gateway (it passes). The fuzzers in
 `tests/fuzz/` print a minimal failing example. That example belongs here too,

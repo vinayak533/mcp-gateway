@@ -16,6 +16,10 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   replays its commands without VHS. See `docs/demo/README.md`.
 
 ### Documentation
+- A public bypass challenge in `SECURITY.md`: what counts as a bypass, what is
+  out of scope, how to report, and a Hall of fame for confirmed reports.
+  `bypass-corpus/CONTRIBUTING.md` explains how to add and run a corpus case,
+  and a **Bypass corpus case** issue template takes non-sensitive additions.
 - `docs/comparison.md` compares the gateway with eight other MCP gateways and
   tools (license, LLM in decisions, approvals, audit, tool search), with a
   source link for every cell and when to choose each one instead. Linked from
