@@ -12,10 +12,13 @@ its own test, so a failure names the payload.
 | `arguments.yaml` | argument constraints (anchoring, booleans as numbers, NaN and infinity, type confusion) | `PolicyEngine.evaluate` |
 | `tools.yaml` | rule matching (case, whitespace, look-alikes, a wildcard used as a name) | `PolicyEngine.evaluate` |
 | `injection.yaml` | prompt injection in results and descriptions, plain and disguised | `process_result`, `tool_injection` |
+| `taint.yaml` | information-flow labels: a secret read, then sent out through other tools; spellings of the secret's name; inputs the matcher cannot decide (each must add the label); hot reload mid-session; two sessions | `PolicyEngine.evaluate` over a `LabelStore`, step by step |
 
 All policy cases run against `policy.yaml`. The runner copies it into a fresh
 sandbox containing `allowed/` (with `notes.txt` and `sub/a.txt`), `allowed-evil/`
 and `secret/`.
+`taint.yaml` carries its own policies (a `base` one and a `reloaded` one) at
+the top of the file; its header comment says what its sandbox holds.
 
 Every file also holds cases that **must stay allowed**. A firewall that refuses
 everything passes the attack cases, and these allow cases catch that.
@@ -38,6 +41,9 @@ everything passes the attack cases, and these allow cases catch that.
   `check: null` means "denied because no rule matched".
 * Injection cases have `in` (`text`, `structured`, `resource`, `description`),
   `text`, and `expect: flag | clean`.
+* Taint cases have `expect: sequence` and `steps`, each step a call with its
+  own `expect` (and optional `check`, `session`, `outcome`, `adds`), or
+  `{reload: reloaded}`. `adds` lists exactly the labels the step must add.
 
 ## Writing payloads
 

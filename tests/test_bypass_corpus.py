@@ -22,11 +22,13 @@ import yaml
 from conftest import ROOT
 from mcp_gateway.config import load_policy_config
 from mcp_gateway.policy import PolicyEngine, RateLimiter
+from mcp_gateway.policy.labels import ANSWERED, LabelStore, expiries, source_hits
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
 from mcp_gateway.sanitize import clean_tool, tool_injection
 
 CORPUS = ROOT / "bypass-corpus"
 POLICY_CASES = ("sql.yaml", "paths.yaml", "arguments.yaml", "tools.yaml")
+TAINT = "taint.yaml"
 _CHAR = re.compile(r"\{U\+([0-9A-Fa-f]{4,6})\}")
 _UNSET = object()
 
@@ -76,7 +78,7 @@ def all_cases(names: tuple[str, ...]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 def test_corpus_ids_are_unique_and_cases_complete() -> None:
     seen: set[str] = set()
-    for name in (*POLICY_CASES, "injection.yaml"):
+    for name in (*POLICY_CASES, "injection.yaml", TAINT):
         for case in load(name):
             assert case.id not in seen, f"duplicate id {case.id}"
             seen.add(case.id)
@@ -86,7 +88,7 @@ def test_corpus_ids_are_unique_and_cases_complete() -> None:
 
 def test_every_corpus_file_is_run() -> None:
     files = {p.name for p in CORPUS.glob("*.yaml")} - {"policy.yaml"}
-    assert files == {*POLICY_CASES, "injection.yaml"}
+    assert files == {*POLICY_CASES, "injection.yaml", TAINT}
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +157,64 @@ def test_injection_verdict(case: Case) -> None:
     data = expand(case.data, {})
     got = "flag" if flagged(data["in"], data["text"]) else "clean"
     assert got == case.expected, case.id
+
+
+# --------------------------------------------------------------------------- #
+# Information-flow labels: sequences of calls
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def taint_sandbox(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    root = tmp_path_factory.mktemp("taint")
+    allowed = root / "allowed"
+    for folder in ("sub", "keys", "secrets"):
+        (allowed / folder).mkdir(parents=True)
+    for name in ("notes.txt", "sub/a.txt", ".env", ".env.local", "keys/server.pem"):
+        (allowed / name).write_text("x", encoding="utf-8")
+    (allowed / "secrets" / "token.txt").write_text("x", encoding="utf-8")
+    (root / "secret").mkdir()
+    (root / "secret" / ".env").write_text("x", encoding="utf-8")
+    try:
+        (allowed / "link-to-env.txt").symlink_to(allowed / ".env")
+        symlinks = True
+    except OSError:  # Windows without the symlink privilege
+        symlinks = False
+    places = {"ROOT": str(root), "ALLOWED": str(allowed), "SEP": os.sep}
+    corpus = yaml.safe_load((CORPUS / TAINT).read_text(encoding="utf-8"))
+    configs = {}
+    for name, section in corpus["policies"].items():
+        path = root / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(expand(section, places)), encoding="utf-8")
+        configs[name] = load_policy_config(path)
+    return {"configs": configs, "places": places, "symlinks": symlinks}
+
+
+@pytest.mark.parametrize("case", all_cases((TAINT,)))
+def test_taint_sequence(case: Case, taint_sandbox: dict[str, Any]) -> None:
+    if case.data.get("needs") == "symlink" and not taint_sandbox["symlinks"]:
+        pytest.skip("cannot create a symlink here")
+    data = expand(case.data, taint_sandbox["places"])
+    configs = taint_sandbox["configs"]
+    config, limiter, store = configs["base"], RateLimiter(), LabelStore()
+    for i, step in enumerate(data["steps"]):
+        if "reload" in step:
+            # A reload builds a new engine over the same store, as PolicyStore does.
+            config = configs[step["reload"]]
+            continue
+        tool, args, scope = step["tool"], step["args"], step.get("session", "a")
+        where = f"{case.id} step {i} ({scope}: {tool})"
+        decision = PolicyEngine(config, limiter, store).evaluate(
+            tool, args, session=scope, label_scope=scope
+        )
+        assert decision.decision == step["expect"], f"{where}: {decision}"
+        if "check" in step:
+            assert decision.check == step["check"], f"{where}: decided by {decision.check}"
+        added: list[str] = []
+        if decision.decision == "allow" and step.get("outcome", "ok") in ANSWERED:
+            # The call "ran", and its answer reached the agent: label the session.
+            hits = source_hits(config, tool, args)
+            added = store.add(scope, hits, tool=tool, correlation_id=None, expires=expiries(config))
+        if "adds" in step:
+            assert sorted(added) == sorted(step["adds"]), f"{where}: added {added}"
 
 
 def test_corpus_policy_loads_like_any_policy(tmp_path: Path) -> None:
