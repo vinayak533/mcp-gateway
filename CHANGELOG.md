@@ -8,6 +8,12 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+### Documentation
+- The README states the exact test count (1732 test cases from 534 test
+  functions) instead of "1,700+", with the command that measures it.
+  `docs/testing.md` explains what the count includes, and its bypass-corpus
+  table now matches the corpus (336 cases).
+
 ## [0.1.0] - 2026-12-04
 
 First public release, on [PyPI](https://pypi.org/project/mcp-gateway-guard/) and

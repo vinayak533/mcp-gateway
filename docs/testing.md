@@ -15,6 +15,34 @@ catch real bugs.
 | Mutation testing | `policy/`, `make mutate` | weekly on Linux, fails below a minimum score |
 | Search eval and benchmarks | `evals/`, `benchmarks/` | by hand (`make eval-search`, `make bench`) |
 
+## How many tests
+
+**1732 test cases from 534 test functions** (2026-12-05, Windows).
+Parametrization accounts for the difference: 78 of the functions run once per
+parameter set and produce 1276 of the cases. The count includes:
+
+- the **336 cases of the bypass corpus**, one test case each, plus 3 tests
+  that check the corpus itself;
+- **50 Hypothesis tests**: 43 property tests, 6 fuzzers and 1 invariant
+  property. Each counts as one test case, but every run tries up to 200
+  generated inputs per test, and the nightly fuzz job gives the fuzzers and
+  property tests up to 20,000;
+- the 5 tests marked `model`, which skip when the embedding model has not been
+  downloaded (CI sets `MCP_GATEWAY_REQUIRE_MODEL=1`, so there they fail
+  instead).
+
+**How the count is measured.** From the repository root, with the project's
+environment:
+
+```bash
+.venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
+```
+
+The last line it prints is the count: `1732 tests collected`. No marker is
+deselected by default, so this collects everything `make test` runs: the
+`model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
+that is skipped on some systems (`skipif`) is still collected and counted.
+
 ## Property tests
 
 [Hypothesis](https://hypothesis.readthedocs.io) generates inputs, looks for one
