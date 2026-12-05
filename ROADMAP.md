@@ -53,7 +53,7 @@ does not read this section.
 
 Goal: every claim in the README is true, checkable, and easy to see.
 
-### [ ] 1.1 Make the test count accurate
+### [x] 1.1 Make the test count accurate
 
 The README says "1,700+ automated tests". The repo has 534 `test_` functions;
 parametrized and Hypothesis cases may account for the rest. Make the number
@@ -395,6 +395,6 @@ stable.
 
 | Phase | Tasks | Done |
 | --- | --- | --- |
-| 1. Credibility | 1.1-1.6 | 0 / 6 |
+| 1. Credibility | 1.1-1.6 | 1 / 6 |
 | 2. Security and scale | 2.1-2.7 | 0 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |
