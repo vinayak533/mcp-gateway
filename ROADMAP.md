@@ -123,7 +123,7 @@ Turn the bypass corpus into a community security test.
 **Done when:** a stranger can add a corpus case and run it by following the
 docs alone.
 
-### [ ] 1.5 README first screen
+### [x] 1.5 README first screen
 
 - Above the install section: one sentence on the problem, the demo GIF slot
   (from 1.2), and three bullets with the strongest, checkable claims.
@@ -395,6 +395,6 @@ stable.
 
 | Phase | Tasks | Done |
 | --- | --- | --- |
-| 1. Credibility | 1.1-1.6 | 4 / 6 |
+| 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 0 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

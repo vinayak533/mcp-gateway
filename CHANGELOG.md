@@ -16,6 +16,10 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   replays its commands without VHS. See `docs/demo/README.md`.
 
 ### Documentation
+- The README's first screen says the problem in one sentence, keeps a slot
+  for the demo recording, gives three checkable claims with links to what
+  backs them, and a status line (version, what semantic versioning covers).
+  The feature list and diagram moved to a new "How it works" section.
 - A public bypass challenge in `SECURITY.md`: what counts as a bypass, what is
   out of scope, how to report, and a Hall of fame for confirmed reports.
   `bypass-corpus/CONTRIBUTING.md` explains how to add and run a corpus case,
