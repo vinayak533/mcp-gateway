@@ -6,34 +6,32 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A local security gateway for the [Model Context Protocol](https://modelcontextprotocol.io).
-It sits between an AI agent and your MCP servers, so that every tool call is
-found, checked, approved when needed, and recorded.
+An AI agent can call any tool its MCP servers expose, with any arguments, and
+text planted in a web page or a file can tell it to read `.env` or drop a table
+([threat model](docs/threat-model.md#attackers)). MCP Gateway Guard is a local
+security gateway between the agent and those servers: every tool call is
+checked, approved when needed, and recorded.
 
-- **Tool search.** The agent sees two tools instead of hundreds: `search_tools`
-  finds the right ones with local embeddings (`BAAI/bge-base-en-v1.5`, CPU), and
-  `call_tool` runs one.
-- **Policy firewall.** Deterministic, default-deny rules: SQL statement
-  allowlists, path sandboxes with secret-file protection, argument limits, rate
-  limits. No language model is in the security path.
-- **Human approval.** Risky calls wait for a person, in the agent's own UI, a
-  terminal, or a localhost page.
-- **Audit log.** Every call is recorded as a hash-chained JSON line, with secrets
-  redacted.
-- **Resources and prompts** pass through the same policy, cleaning and audit as tools.
+<!-- DEMO GIF SLOT (ROADMAP.md task 1.2). Once docs/demo/demo.gif is recorded
+(docs/demo/README.md), replace this whole comment with:
+![A denied .env read, a denied DROP TABLE, an approved write, audit verify](docs/demo/demo.gif)
+-->
 
-```mermaid
-flowchart LR
-    A["Agent<br/>(Claude Code, Claude Desktop,<br/>Cursor, LangGraph, ...)"] -- "search_tools<br/>call_tool" --> G
-    subgraph G["mcp-gateway-guard"]
-        direction TB
-        S["tool search"] --- P["policy firewall<br/>(default deny)"] --- H["human approval"] --- L["audit log"]
-    end
-    G -- "allowed calls only" --> D1["filesystem"]
-    G --> D2["database"]
-    G --> D3["GitHub"]
-    G --> D4["...any MCP server"]
-```
+- **Default deny, decided on the arguments.** SQL statement allowlists, path
+  sandboxes that refuse `.env` and keys, argument limits. 336 known bypass
+  payloads are re-checked on every commit ([bypass corpus](bypass-corpus/README.md)).
+- **No language model in any allow/deny decision.** Rules are YAML, and
+  `policy explain` shows which rule and check decide a call
+  ([policies](docs/policies.md#policy-explain)).
+- **A person approves risky calls; every call is logged.** Approval in the
+  agent's own UI, a terminal or a localhost page, and a hash-chained audit log
+  that `audit verify` checks ([approval](docs/configuration.md#approval),
+  [audit](docs/configuration.md#audit)).
+
+**Status:** v0.1.0, alpha. The MCP tools, config files, CLI and audit format
+follow [semantic versioning](docs/versioning.md), but while the version is 0.x
+a minor release may break them (announced in the changelog). Python imports and
+message wording are not covered. Known gaps: [limitations](docs/limitations.md).
 
 ## Installation
 
@@ -79,6 +77,33 @@ offers to make the gateway the only MCP server in each client. Every client file
 is backed up first, and `mcp-gateway-guard undo` restores them.
 
 Restart your MCP client. It now sees `search_tools` and `call_tool`.
+
+## How it works
+
+- **Tool search.** The agent sees two tools instead of hundreds: `search_tools`
+  finds the right ones with local embeddings (`BAAI/bge-base-en-v1.5`, CPU), and
+  `call_tool` runs one.
+- **Policy firewall.** Deterministic, default-deny rules: SQL statement
+  allowlists, path sandboxes with secret-file protection, argument limits, rate
+  limits. No language model is in the security path.
+- **Human approval.** Risky calls wait for a person, in the agent's own UI, a
+  terminal, or a localhost page.
+- **Audit log.** Every call is recorded as a hash-chained JSON line, with secrets
+  redacted.
+- **Resources and prompts** pass through the same policy, cleaning and audit as tools.
+
+```mermaid
+flowchart LR
+    A["Agent<br/>(Claude Code, Claude Desktop,<br/>Cursor, LangGraph, ...)"] -- "search_tools<br/>call_tool" --> G
+    subgraph G["mcp-gateway-guard"]
+        direction TB
+        S["tool search"] --- P["policy firewall<br/>(default deny)"] --- H["human approval"] --- L["audit log"]
+    end
+    G -- "allowed calls only" --> D1["filesystem"]
+    G --> D2["database"]
+    G --> D3["GitHub"]
+    G --> D4["...any MCP server"]
+```
 
 ## Example: an existing project
 
@@ -167,7 +192,7 @@ background, so a slow first `npx` download never makes the client give up on it.
 - **The official MCP SDK client** against `server-everything` and
   `server-filesystem` behind the gateway: images, structured output, progress
   notifications, paginated resources, templates, prompts and concurrent calls.
-- **1732 automated test cases** from 534 test functions, counted with
+- **1740 automated test cases** from 542 test functions, counted with
   `pytest --collect-only -q`. They include 50 Hypothesis property tests and
   fuzzers, the 336 cases of the bypass corpus, and invariant checks
   ([how they are counted](docs/testing.md#how-many-tests)).
@@ -193,6 +218,7 @@ Method and full results: [docs/search-eval.md](docs/search-eval.md) and
 | [Architecture](docs/architecture.md) | components and the request flow |
 | [Threat model](docs/threat-model.md) | what is protected, from whom, and how |
 | [Limitations](docs/limitations.md) | what the gateway does not do |
+| [How it compares](docs/comparison.md) | other MCP gateways, with sources, and when to choose one instead |
 
 The gateway is one security layer. Keep least privilege on the servers behind it
 as well.

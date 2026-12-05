@@ -62,6 +62,7 @@ The pre-commit hooks run ruff and mypy from `.venv`.
 | `test_server.py` | the whole gateway through an MCP client, incl. hostile servers |
 | `test_e2e.py` | the real process over stdio with the real model (`model` marker) |
 | `test_operability.py` | structured errors, JSON reports, health, backoff, /metrics, OpenTelemetry, shutdown |
+| `test_demo.py` | `docs/demo/demo.tape` replayed without VHS against the example server; `make demo` without VHS |
 
 Tests marked `model` need `.cache/models` (`make models`); they skip locally
 without it and fail in CI (`MCP_GATEWAY_REQUIRE_MODEL=1`).

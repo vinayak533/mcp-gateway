@@ -8,9 +8,28 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+### Added
+- A recordable 30-second demo: `docs/demo/demo.tape` for VHS, recorded with
+  `make demo` / `.\make.ps1 demo` (a clear message and exit status 1 when VHS
+  is not installed). It runs against the example SQLite server with a
+  throwaway configuration in a temporary folder, and `tests/test_demo.py`
+  replays its commands without VHS. See `docs/demo/README.md`.
+
 ### Documentation
-- The README states the exact test count (1732 test cases from 534 test
-  functions) instead of "1,700+", with the command that measures it.
+- The README's first screen says the problem in one sentence, keeps a slot
+  for the demo recording, gives three checkable claims with links to what
+  backs them, and a status line (version, what semantic versioning covers).
+  The feature list and diagram moved to a new "How it works" section.
+- A public bypass challenge in `SECURITY.md`: what counts as a bypass, what is
+  out of scope, how to report, and a Hall of fame for confirmed reports.
+  `bypass-corpus/CONTRIBUTING.md` explains how to add and run a corpus case,
+  and a **Bypass corpus case** issue template takes non-sensitive additions.
+- `docs/comparison.md` compares the gateway with eight other MCP gateways and
+  tools (license, LLM in decisions, approvals, audit, tool search), with a
+  source link for every cell and when to choose each one instead. Linked from
+  the README.
+- The README states the exact test count instead of "1,700+", with the
+  command that measures it.
   `docs/testing.md` explains what the count includes, and its bypass-corpus
   table now matches the corpus (336 cases).
 

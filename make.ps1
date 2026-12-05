@@ -53,6 +53,42 @@ function Get-Uv {
     return $found.FullName
 }
 
+# Git for Windows' bash, for the demo tape (Set Shell bash). `bash` on PATH is often
+# WSL's (C:\Windows\System32\bash.exe); the demo is only tested with Git Bash.
+function Get-GitBash {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { return $null }
+    $dir = Split-Path -Parent $git.Source
+    for ($i = 0; $i -lt 3 -and $dir; $i++) {
+        $candidate = Join-Path $dir 'bin\bash.exe'
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        $dir = Split-Path -Parent $dir
+    }
+    return $null
+}
+
+# Record docs/demo/demo.gif. The tape starts a throwaway gateway on 127.0.0.1 with
+# its own config in a temporary folder; your gateway.yaml and audit log are not touched.
+function Invoke-Demo {
+    if (-not (Get-Command vhs -ErrorAction SilentlyContinue)) {
+        [Console]::Error.WriteLine('make.ps1 demo: VHS is not installed, so the demo cannot be recorded.')
+        [Console]::Error.WriteLine('Install it (it also needs ffmpeg): https://github.com/charmbracelet/vhs#installation')
+        exit 1
+    }
+    $bash = Get-GitBash
+    if (-not $bash) {
+        [Console]::Error.WriteLine('make.ps1 demo: the tape runs in bash; install Git for Windows, which includes Git Bash: https://git-scm.com/download/win')
+        exit 1
+    }
+    $savedPath = $env:PATH
+    try {
+        $env:PATH = (Split-Path -Parent $bash) + [IO.Path]::PathSeparator + $env:PATH
+        Invoke-Step 'vhs' @('docs\demo\demo.tape')
+    } finally {
+        $env:PATH = $savedPath
+    }
+}
+
 $tasks = [ordered]@{
     help      = { Write-Host "Targets: $($tasks.Keys -join ', ')" }
     deps      = { Invoke-Step (Get-Uv) @('sync', '--locked', '--extra', 'dev') }
@@ -103,6 +139,7 @@ $tasks = [ordered]@{
     mutate    = { throw "mutmut does not run on Windows; use WSL (make mutate) or CI's mutation job" }
     bench     = { Invoke-Step $Py @('benchmarks\bench.py', '--out', 'docs\benchmarks.md') }
     'eval-search' = { Invoke-Step $Py @('evals\search_eval.py', '--out', 'docs\search-eval.md') }
+    demo      = { Invoke-Demo }
     docker    = { Invoke-Step 'docker' @('build', '-t', 'mcp-gateway:latest', '.') }
     run       = { Invoke-Step $Py @('-m', 'mcp_gateway') }
     'check-config' = { Invoke-Step $Py @('-m', 'mcp_gateway', '--check') }
