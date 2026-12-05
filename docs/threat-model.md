@@ -71,6 +71,7 @@ Secondary assets: the secrets in `gateway.yaml` (downstream `env` and
 | T17 | Downstream processes reading the gateway's environment | stdio servers get a minimal environment (PATH and similar) plus only their own `env:` entries; their working directory is explicit | `downstream.py`; `test_downstream.py::test_subprocess_gets_only_a_minimal_environment`, `test_relative_cwd_resolves_against_the_config_folder` |
 | T18 | Vulnerable dependencies | Exact, hashed lockfile (`uv.lock`, exported to `requirements.lock`); `make audit-deps` (pip-audit) runs in CI | `uv.lock`, `.github/workflows/ci.yml`; `test_lockfile.py` (every pin hashed, every declared dependency locked, the two lockfiles agree, the audit job is wired) |
 | T19 | stdout corruption / protocol confusion | Nothing but MCP is ever written to stdout (logging refuses stdout; uvicorn's stdout access log is disabled; the terminal approver uses `/dev/tty` / `CONIN$`) | `test_smoke.py::test_entry_point_keeps_stdout_clean`, `test_http_mode_keeps_stdout_clean`, `test_logging_refuses_stdout`; `test_approval.py::test_no_terminal_means_unavailable` |
+| T20 | An injected agent reads a secret with one allowed tool and sends it out with another | **Information-flow labels**: a call that reads a declared source (a path whose names match, a SQL table, a resource, or any call of a tool) puts a label on the session (the stdio process, or the HTTP principal) once its text reaches the agent; a rule's `blocked_after` then denies and `approval_after` escalates, naming the earlier read. Labels are computed before forwarding (a failure denies, nothing is sent); an input the matcher cannot decide adds the label; a full store denies a new session's source call and never drops labels; labels survive a policy reload; a label gained while a person decides voids the approval. Only declared sources and marked tools are covered (limitations.md) | `policy/labels.py`, `policy/engine.py`, `server.py::_forward_logged`; `test_labels.py::test_read_env_then_post_to_slack_is_denied_naming_the_read`, `test_property_no_blocked_call_is_forwarded_through_the_gateway`, `test_property_no_blocked_call_is_ever_allowed`, `test_a_label_computation_failure_forwards_nothing`, `test_a_full_store_denies_a_new_sessions_source_call_and_keeps_labels`, `test_a_label_gained_while_the_person_decides_voids_the_approval`, `test_labels_survive_a_reload_and_new_rules_apply_at_once`, `test_two_sessions_do_not_share_labels`; `test_bypass_corpus.py::test_taint_sequence`; `bypass-corpus/taint.yaml` |
 
 ## Out of scope
 
@@ -87,9 +88,11 @@ Secondary assets: the secrets in `gateway.yaml` (downstream `env` and
 - **Making the LLM immune to prompt injection.** The gateway limits what an
   injected agent can *do*; it cannot stop it from being persuaded. Flagging
   injection-like text is a heuristic, not a guarantee.
-- **Data exfiltration through allowed channels.** If an allowed tool can send
-  data out (a web request, an email), an injected agent can use it. Put such
-  tools behind `require_approval` or deny them.
+- **Data exfiltration through channels nobody marked.** Labels (T20) stop a
+  session that read a declared source from using tools marked `blocked_after` /
+  `approval_after`. An outbound tool with no mark, or a secret read through a
+  source nobody declared, is not covered. Put outbound tools behind
+  `require_approval`, deny them, or mark them.
 - **Denial of service by the local agent** beyond rate limits (e.g. very slow
   queries the database runs within its own timeout).
 - **Supply-chain attacks on the model weights.** They are downloaded once from

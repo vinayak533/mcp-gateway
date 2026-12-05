@@ -13,12 +13,17 @@ rejected and the previous policy stays in force; check with `mcp-gateway-guard -
 2. A rule with `decision: deny` denies.
 3. Every constraint on the rule must pass, in this order: `arguments`, `sql`,
    `paths`. The first failure **denies** and is reported.
-4. `rate_limit` is checked last (denied calls do not use up the budget).
-5. Otherwise the rule's `decision` applies: `allow`, or `require_approval`
+4. **Labels**: if the session holds a label the rule lists in `blocked_after`,
+   **deny**, naming the earlier read ([below](#information-flow-labels)).
+5. `rate_limit` is checked last (denied calls do not use up the budget).
+6. Otherwise the rule's `decision` applies: `allow`, or `require_approval`
    (a person must approve each call, see [configuration.md](configuration.md#approval)).
+   A label the rule lists in `approval_after` turns `allow` into
+   `require_approval`.
 
 Each decision records the rule (`tool:` pattern) and the check that decided
-it (`decision`, `arguments.<name>`, `sql`, `paths[i]`, `rate_limit`); both
+it (`decision`, `arguments.<name>`, `sql`, `paths[i]`, `labels.<label>`,
+`rate_limit`); both
 appear in the error the agent sees and in the audit log.
 
 Tools that no call could get through are also hidden from `search_tools`, so the
@@ -253,6 +258,80 @@ Results that should never reach the model unmasked:
   decision: allow
   result: {redact: [pii], injection: block, max_bytes: 32768}
 ```
+
+## Information-flow labels
+
+An allowed tool that sends data out (chat, email, HTTP) is how a secret leaves
+once an injected agent has read it. Labels stop the second half: a call that
+reads a **source** puts a label on the session, and a rule can refuse its tool
+to any session holding that label.
+
+```yaml
+servers:
+  db: {sql_dialect: postgres}
+labels:
+  secret:
+    description: credentials and keys
+    sources:
+      - tool: files.read_file
+        paths: {argument: path, names: [".env", ".env.*", "*.pem", "secrets"]}
+      - tool: db.query
+        sql: {tables: [users, payments]}
+      - resource: vault                       # any resources/read of server `vault`
+  customer:
+    sources:
+      - tool: crm.*                           # every successful crm call
+    expires_after_seconds: 3600               # optional; default: until the gateway stops
+rules:
+  - {tool: files.read_file, decision: allow, paths: [{argument: path, allowed_dirs: [~/project]}]}
+  - {tool: slack.post_message, decision: allow, blocked_after: [secret, customer]}
+  - {tool: web.fetch, decision: allow, approval_after: [secret]}
+```
+
+After `files.read_file` reads `.env`, `slack.post_message` is denied with:
+
+```
+Denied by the gateway policy (rule 'slack.post_message', check labels.secret):
+this session read '.env' with files.read_file at 10:42:07 UTC (label 'secret'),
+so slack.post_message is blocked for the rest of this session. slack.post_message
+was not run. Do not retry the same call; tell the user it was blocked.
+```
+
+and `web.fetch` needs approval, with the read shown in the prompt.
+
+| Source field | Labels the call when |
+| --- | --- |
+| `paths: {argument, names, relative_to?}` | any file or folder name on the way to the file matches one of `names` (`fnmatch`, ignoring case), read as written, in NFKC form, without trailing dots or spaces or a `:stream` suffix, and as the real path after symlinks and junctions. `argument` may hold one path or a list. `relative_to` defaults to the base folder of the rule's path check on the same argument |
+| `sql: {tables, argument?, dialect?}` | the statement touches any listed table (joins, subqueries and CTEs included; views are not expanded). The dialect comes from `servers:` |
+| `resource: <server>` (`uris: [regex]` optional) | a `resources/read` of that server (of a matching URI) |
+| `tool` only | every call to the tool |
+
+**When the matcher cannot decide, the label is added**: an argument that is not
+a string or list of strings, a missing argument, a path with a hidden or
+control character or one the OS cannot resolve, SQL that does not parse.
+
+**When a label is added:** after the call ran and any of its text reached the
+agent (a result, a tool error, a withheld result, a server's error message), and
+before that text is returned. A denied, timed-out or unreachable call adds
+nothing. In `dry-run` a would-be call adds its labels as if it ran.
+
+**Scope.** Over stdio, one gateway process is one session. Over HTTP, labels
+belong to the principal (today: everyone with the bearer token), not to the
+`mcp-session-id`, so reconnecting does not shed them. Labels survive a policy
+reload; they are lost when the gateway restarts.
+
+**Load checks.** A rule naming an undefined label, and a label no rule names,
+are load errors: both would block nothing. A reload that removes a label some
+session still holds is logged (`labels_orphaned` in the `policy.reload`
+audit entry).
+
+**Audit.** A source call's entry has `labels_added`; a denial has `label` and
+`label_source` (the read behind it); an approval has `labels_held`.
+
+`policy test` cases can set `after:` (calls made earlier in the session) or
+`labels:` (labels held) and check `adds:`; `policy explain --label secret`
+shows the verdict for a session holding the label. What labels do not cover:
+[limitations.md](limitations.md). Design: [design/taint.md](design/taint.md).
 
 ## Results
 

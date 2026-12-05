@@ -16,4 +16,5 @@
 | [search-eval.md](search-eval.md) | generated: tool-search accuracy at 50 / 200 / 1000 tools (semantic, keyword, hybrid), and bge-small vs bge-base |
 | [benchmarks.md](benchmarks.md) | generated: cold start, index build, search latency, per-call overhead, policy check cost |
 | [agent-trial.md](agent-trial.md) | 20 requests through a real Claude Code agent, over stdio and HTTP |
+| [design/taint.md](design/taint.md) | design of information-flow labels (taint tracking): sources, scope, checks, the remaining gap |
 | [demo/README.md](demo/README.md) | the 30-second demo: what it shows, how to record it (`make demo`), how to run it by hand |

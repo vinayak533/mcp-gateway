@@ -1,6 +1,9 @@
 # Design: information-flow labels (taint tracking)
 
-Status: **proposed** (roadmap task 2.1, step 1). Nothing here is implemented yet.
+Status: **implemented** (roadmap task 2.1). The owner's answers to the open
+questions are recorded at the end of [Open questions](#open-questions-for-the-owner);
+[Implementation notes](#implementation-notes) lists where the code differs from
+the text below.
 
 ## The problem
 
@@ -502,6 +505,33 @@ My recommendation is first in each.
    clear command; (b) a default expiry.
 7. **Resource reads as sources in this task**: (a) yes; (b) later, and say so in
    limitations.md.
+
+**Decisions (owner, step 2):** 1 (a), with every label required to be named by
+some rule and every named label required to be defined. Strict mode is **not**
+built; it can be added later as an opt-in flag (a label option such as
+`then: deny_unmarked`, with `allowed_after` on rules) without changing policies
+that do not use it. 2 (a). 3 (a). 4 (a). 5 (a), on the condition that a pattern
+can match a folder on the way to the file (`names: [secrets]` covers
+`secrets/token.txt`): it can, see the notes below. 6 (a). 7 (a).
+
+## Implementation notes
+
+- **Names are matched against every folder of the real path, from the root.**
+  Besides each written segment (as written, NFKC, with trailing dots and spaces
+  and a `:stream` suffix removed), every component of `os.path.realpath` is
+  compared, not just the components below `relative_to`. A pattern such as
+  `secrets` therefore also matches when the base folder itself sits under a
+  folder of that name. That can only add labels.
+- **Undecidable inputs, as implemented:** a value that is not a string or a list
+  of strings, an empty list, a list over 1,000 items, a missing argument, a path
+  over 4,096 characters, a path containing a control or format character (a
+  server that drops a zero-width space would open `.env`), a path the OS cannot
+  resolve, SQL over 100,000 characters or that does not parse, a resource URI
+  whose `uris` pattern check times out. Each adds the label (bypass-corpus/taint.yaml has a case
+  for each kind).
+- **Full store:** at 10,000 scopes, a source call from a scope that holds no
+  labels yet is denied before it is forwarded; existing labels are never
+  dropped.
 
 ## Risks
 

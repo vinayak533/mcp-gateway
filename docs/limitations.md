@@ -50,8 +50,28 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **Some schemas cannot be checked, and their calls are denied.** A `$ref` to
   another document, a check that takes over a second, or `patternProperties`
   together with `unevaluatedProperties`. The denial says which.
-- **Allowed tools can still leak data.** If a rule allows a tool that sends data
-  out (HTTP, email, chat), an injected agent can use it. Use `require_approval`.
+- **Information-flow labels cover what the policy declares, nothing more.**
+  A session that read a labelled source (`.env`, a `users` table, a resource) is
+  blocked from the tools marked `blocked_after` / `approval_after` for that label
+  ([policies.md](policies.md#information-flow-labels)). What remains:
+  - *Only declared sources label a session.* A secret read through a tool, path,
+    table or view that is not a source carries no label. Copying it somewhere
+    undeclared (writing `.env` into `notes.txt`) and reading that in a *new*
+    session launders it; in the same session the label is already held.
+  - *Only marked tools are blocked.* An outbound tool with no `blocked_after` /
+    `approval_after` still sends; mark every tool that can send data out.
+  - *Labels are lost when the gateway restarts.* They live in the gateway's
+    memory. A client that restarts the gateway and resumes the conversation, with
+    the secret still in the model's context, starts with a clean slate.
+  - *A label says the session saw a secret, not where it went.* Every marked tool
+    is blocked, even for data unrelated to the secret, and outbound arguments are
+    not searched for the secret's value (an encoding defeats that).
+  - *Over HTTP, everyone with the bearer token is one label scope*, so one
+    client's read blocks the others.
+  - *`search_tools` does not reflect labels*: a blocked tool is still listed, and
+    the call is denied.
+  - A tool with no labelled reads, or a sink nobody marked, can still be used by
+    an injected agent: use `require_approval` for outbound tools.
 - **Elicitation approvals depend on the client.** A client that auto-accepts
   elicitations approves everything. `terminal` and `web` approvals do not
   depend on the agent's client.

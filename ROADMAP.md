@@ -150,7 +150,7 @@ Not for the agent.
 
 Each task here removes or narrows a bullet in `docs/limitations.md`.
 
-### [ ] 2.1 Information-flow control (taint tracking)
+### [x] 2.1 Information-flow control (taint tracking)
 
 **The signature feature.** Today, "allowed tools can still leak data": an
 injected agent can read a secret with one allowed tool and send it out with
@@ -396,5 +396,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 0 / 7 |
+| 2. Security and scale | 2.1-2.7 | 1 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

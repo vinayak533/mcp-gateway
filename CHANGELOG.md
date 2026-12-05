@@ -9,6 +9,18 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Information-flow labels (taint tracking). A policy declares `labels:` with
+  `sources` (path names such as `.env`, `*.pem` or a `secrets` folder; SQL
+  tables; resources; whole tools), and a rule lists `blocked_after` or
+  `approval_after`. A session that read a source is denied the blocked tools,
+  or needs approval for them, with a message naming the earlier read ("this
+  session read '.env' with files.read_file at 10:42:07 UTC"). Labels belong to
+  the stdio process or, over HTTP, the principal; they survive a hot reload;
+  input the matcher cannot decide adds the label. Audit entries gain
+  `labels_added`, `label`, `label_source`, `labels_held` and, on reload,
+  `labels_orphaned`. `policy test` cases take `after:`, `labels:` and `adds:`;
+  `policy explain` takes `--label`. New `bypass-corpus/taint.yaml`. See
+  `docs/policies.md#information-flow-labels` and `docs/design/taint.md`.
 - A recordable 30-second demo: `docs/demo/demo.tape` for VHS, recorded with
   `make demo` / `.\make.ps1 demo` (a clear message and exit status 1 when VHS
   is not installed). It runs against the example SQLite server with a

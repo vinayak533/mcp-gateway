@@ -182,7 +182,12 @@ in a property name; once per tool and reason). A `call` entry has `correlation_i
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
 `redacted` (counts by kind), `suspicious_result`, `hidden_injection` (the
 phrase was spelled in invisible characters, which were removed), `result_stripped`,
-`result_blocked`, `policy_version`.
+`result_blocked`, `policy_version`, and for [information-flow
+labels](policies.md#information-flow-labels): `labels_added` (a source call),
+`label` and `label_source` (the label behind a denial or an escalation, and the
+read that added it), `labels_held` (on an approval). A `policy.reload` entry
+lists `labels_orphaned`: labels some session holds that the new policy no
+longer defines.
 
 Every entry starts with `prev`, the sha256 of the line before it (64 zeros for
 the very first entry), and the chain runs on across rotated files. When rotation
@@ -209,7 +214,8 @@ noted.
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
 `blocked_changed_definition`, `approval_pending`, `approval_rejected`,
 `approval_timeout`, `approval_unavailable`, `approval_stale` (approved, but the
-tool's definition or the policy changed while the person was deciding),
+tool's definition or the policy changed, or the session gained a label the
+rule names, while the person was deciding),
 `result_blocked` (the tool ran; its result was withheld), `unavailable`,
 `timeout`, `downstream_error`, `audit_unavailable`, `dry_run`, `internal_error`.
 
