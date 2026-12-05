@@ -16,6 +16,10 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   replays its commands without VHS. See `docs/demo/README.md`.
 
 ### Documentation
+- `docs/comparison.md` compares the gateway with eight other MCP gateways and
+  tools (license, LLM in decisions, approvals, audit, tool search), with a
+  source link for every cell and when to choose each one instead. Linked from
+  the README.
 - The README states the exact test count instead of "1,700+", with the
   command that measures it.
   `docs/testing.md` explains what the count includes, and its bypass-corpus

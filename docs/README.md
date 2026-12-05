@@ -11,6 +11,7 @@
 | [releasing.md](releasing.md) | how a release is built, signed and published, and how to verify one |
 | [threat-model.md](threat-model.md) | assets, trust boundaries, attackers, threats with mitigations and tests, out of scope |
 | [limitations.md](limitations.md) | an honest list of what the gateway does not do |
+| [comparison.md](comparison.md) | other MCP gateways and proxies, with a source for every claim, and when to choose one instead |
 | [testing.md](testing.md) | how the firewall is proven: property tests, fuzzers, bypass corpus, invariants, mutation testing |
 | [search-eval.md](search-eval.md) | generated: tool-search accuracy at 50 / 200 / 1000 tools (semantic, keyword, hybrid), and bge-small vs bge-base |
 | [benchmarks.md](benchmarks.md) | generated: cold start, index build, search latency, per-call overhead, policy check cost |

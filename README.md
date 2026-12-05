@@ -193,6 +193,7 @@ Method and full results: [docs/search-eval.md](docs/search-eval.md) and
 | [Architecture](docs/architecture.md) | components and the request flow |
 | [Threat model](docs/threat-model.md) | what is protected, from whom, and how |
 | [Limitations](docs/limitations.md) | what the gateway does not do |
+| [How it compares](docs/comparison.md) | other MCP gateways, with sources, and when to choose one instead |
 
 The gateway is one security layer. Keep least privilege on the servers behind it
 as well.
