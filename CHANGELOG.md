@@ -9,6 +9,12 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- HTTP: a read deadline for requests, which uvicorn lacks. A client must send a
+  whole request (headers and body) within `serve.read_timeout_seconds` (10 s)
+  of opening the connection or starting the request; slower clients
+  (slow loris) are disconnected while `/livez` and real calls keep working.
+  New `serve:` settings: `read_timeout_seconds`, `keep_alive_seconds` (5),
+  `max_incomplete_request_bytes` (16384) and `max_connections` (off).
 - Information-flow labels (taint tracking). A policy declares `labels:` with
   `sources` (path names such as `.env`, `*.pem` or a `secrets` folder; SQL
   tables; resources; whole tools), and a rule lists `blocked_after` or

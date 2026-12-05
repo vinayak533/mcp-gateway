@@ -254,6 +254,17 @@ What happens to every tool result before the agent sees it. A policy rule's
 | `host` / `port` | `127.0.0.1` / `8080` | HTTP bind address (endpoint `/mcp`) |
 | `auth_token` | none | **required** for HTTP, 16+ characters; clients send `Authorization: Bearer <token>` |
 | `allow_remote` | `false` | required to bind a non-loopback address |
+| `read_timeout_seconds` | `10` | a client must send a whole request, headers and body, within this long of opening the connection or starting the request; otherwise the connection is closed. Data that trickles in does not extend it (slow-loris protection). 0 < value <= 300 |
+| `keep_alive_seconds` | `5` | an idle connection between requests is closed after this long (uvicorn's `timeout_keep_alive`) |
+| `max_incomplete_request_bytes` | `16384` | a request head still incomplete after this many bytes is refused with 400 (h11's `max_incomplete_event_size`) |
+| `max_connections` | none | answer 503 once this many connections or requests are open (uvicorn's `limit_concurrency`). Off by default: idle and slow connections count too, so a cap would let slow clients lock out real ones; `read_timeout_seconds` is what limits them |
+
+uvicorn closes a connection that stays idle *between* requests, but sets no
+timer while a request is still arriving, so the gateway adds one: its HTTP
+protocol is uvicorn's h11 protocol with a read deadline (`http_limits.py`). A
+request whose body was still arriving when the deadline passed sees a
+disconnect. The approval page (`approval.web`) is loopback-only and keeps
+uvicorn's defaults.
 
 ## Example configs
 

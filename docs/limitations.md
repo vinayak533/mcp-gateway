@@ -118,10 +118,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 
 - Downstream transports: stdio and Streamable HTTP (no legacy SSE).
 - Agent-facing transports: stdio and Streamable HTTP.
-- The HTTP endpoint has no request-header timeout of its own: in the audit, 300
-  half-open (slow-loris) connections stayed open for the whole test, though
-  `/livez` and real calls kept answering. Keep it on loopback (the default) or
-  behind a reverse proxy that times out slow clients.
+- The HTTP endpoint closes a connection whose request (headers and body) has not
+  arrived whole within `serve.read_timeout_seconds` (10 s), so slow-loris clients
+  are cut off; it does not limit how many connections a client opens in that
+  time, or how fast. A flood of new connections is still bounded only by the
+  operating system. Keep the endpoint on loopback (the default), or behind a
+  reverse proxy that limits connections per client.
 - Downstream resources and prompts are proxied (allowed per server, see
   [policies.md](policies.md#resources-and-prompts)), but without approvals,
   change notifications or subscriptions; sampling and roots are not proxied.

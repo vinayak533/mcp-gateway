@@ -202,7 +202,7 @@ Step 2, implement:
 denied with a message naming the earlier read, and `docs/limitations.md`
 describes the narrower remaining gap.
 
-### [ ] 2.2 HTTP hardening against slow clients
+### [x] 2.2 HTTP hardening against slow clients
 
 `docs/limitations.md` records 300 half-open connections staying open. The HTTP
 server is uvicorn, configured in `src/mcp_gateway/server.py` (search for
@@ -396,5 +396,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 1 / 7 |
+| 2. Security and scale | 2.1-2.7 | 2 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |
