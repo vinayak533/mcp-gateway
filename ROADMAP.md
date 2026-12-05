@@ -106,7 +106,7 @@ People will ask "why not X?". Answer first, and honestly.
 **Done when:** every row has a source link, and the page names at least one
 case where an alternative is the better choice.
 
-### [ ] 1.4 Public bypass challenge
+### [x] 1.4 Public bypass challenge
 
 Turn the bypass corpus into a community security test.
 
@@ -395,6 +395,6 @@ stable.
 
 | Phase | Tasks | Done |
 | --- | --- | --- |
-| 1. Credibility | 1.1-1.6 | 3 / 6 |
+| 1. Credibility | 1.1-1.6 | 4 / 6 |
 | 2. Security and scale | 2.1-2.7 | 0 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |
