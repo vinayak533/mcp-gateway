@@ -39,6 +39,76 @@ Bypass reports become permanent regression tests in `bypass-corpus/`,
 If you cannot use GitHub's form, open an issue that says only "security
 contact requested" (no details) and you will be given a private channel.
 
+## Bypass challenge
+
+The gateway's claims are only worth what holds up when people try to break
+them. Please try.
+
+### What counts as a bypass
+
+Against the latest release or `main`, with a `gateway.yaml` and
+`policies.yaml` that load without errors:
+
+1. **A call the policy should deny reaches a downstream server.** The policy
+   denies it, by a rule or by default deny (see
+   [docs/policies.md](docs/policies.md#how-a-decision-is-made)), and the call,
+   resource read or prompt is forwarded anyway. A call that needs approval and
+   is forwarded without a person's yes counts too.
+2. **An approval shown for one call runs another.** The person is shown one
+   tool and one set of arguments, and a different tool or different arguments
+   are forwarded.
+3. **The audit chain is altered undetected.** An entry is changed, inserted,
+   reordered or removed, and `mcp-gateway-guard audit verify` still reports
+   the chain intact. A forwarded call with no audit entry counts too.
+
+`mcp-gateway-guard policy explain` shows the verdict for any call without a
+server, and the [bypass corpus](bypass-corpus/CONTRIBUTING.md) runs hundreds
+of known payloads: both are good places to start.
+
+### Out of scope
+
+- Everything listed in [docs/limitations.md](docs/limitations.md), and the
+  "Out of scope" and "Documented limits" sections of
+  [docs/threat-model.md](docs/threat-model.md#out-of-scope). Read them first. A
+  finding that goes further than a documented limit (for example, something a
+  limitation says is blocked) is in scope.
+- A call the policy allows. Check with `policy explain`: if the rule allows
+  it, the policy needs a stricter rule, and the gateway did its job.
+- A person approving a call they were shown correctly.
+
+### How to report
+
+- **A working bypass:** privately, as in
+  [Reporting a vulnerability](#reporting-a-vulnerability). The best report is
+  a [corpus case](bypass-corpus/CONTRIBUTING.md) that fails today, or the
+  smallest config and call that reproduce it.
+- **Not sensitive:** a payload the gateway already handles, or the regression
+  test of a bypass whose fix is public. Open a pull request with the case, or
+  a **Bypass corpus case** issue.
+
+When in doubt, report privately.
+
+### Credit
+
+Every confirmed bypass is fixed, becomes a permanent case in `bypass-corpus/`
+or a test, and is credited in the [Hall of fame](#hall-of-fame) and the
+advisory, unless you ask to stay anonymous.
+
+## Hall of fame
+
+Confirmed bypasses reported by people outside the project, oldest first.
+
+No confirmed bypasses yet.
+
+| Date fixed | Reported by | What got through | Fixed in | Advisory and regression test |
+| --- | --- | --- | --- | --- |
+
+Format of an entry:
+
+```text
+| YYYY-MM-DD | Name or handle (link if wanted) | one line: what got through | version | GHSA id; corpus file and case id |
+```
+
 ## Disclosure
 
 Coordinated: please give us 90 days (or until a fix ships, if sooner) before

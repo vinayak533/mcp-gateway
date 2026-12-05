@@ -36,6 +36,8 @@ media/
 *.mp3
 *.wav
 *.m4a
+# ...except the README's demo recording (docs/demo/README.md).
+!docs/demo/demo.gif
 
 # ---------------------------------------------------------------------------
 # Personal notes (kept locally, not part of the project)

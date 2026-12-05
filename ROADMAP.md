@@ -70,7 +70,7 @@ provably right.
 **Done when:** the number in the README equals what the documented command
 prints, and the command is written next to it.
 
-### [ ] 1.2 Demo recording script
+### [x] 1.2 Demo recording script
 
 A 30-second demo that a visitor understands without reading.
 
@@ -91,7 +91,7 @@ A 30-second demo that a visitor understands without reading.
 **Done when:** the tape runs end to end without manual steps and every
 command in it succeeds against the example servers.
 
-### [ ] 1.3 "How it compares" page
+### [x] 1.3 "How it compares" page
 
 People will ask "why not X?". Answer first, and honestly.
 
@@ -106,7 +106,7 @@ People will ask "why not X?". Answer first, and honestly.
 **Done when:** every row has a source link, and the page names at least one
 case where an alternative is the better choice.
 
-### [ ] 1.4 Public bypass challenge
+### [x] 1.4 Public bypass challenge
 
 Turn the bypass corpus into a community security test.
 
@@ -395,6 +395,6 @@ stable.
 
 | Phase | Tasks | Done |
 | --- | --- | --- |
-| 1. Credibility | 1.1-1.6 | 1 / 6 |
+| 1. Credibility | 1.1-1.6 | 4 / 6 |
 | 2. Security and scale | 2.1-2.7 | 0 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

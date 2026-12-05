@@ -1,7 +1,7 @@
 # Task runner for Linux / macOS (and Windows with GNU make). On Windows without
 # make, use .\make.ps1 <target>, which mirrors these targets.
 .DEFAULT_GOAL := help
-.PHONY: help setup deps node hooks models lock lint format typecheck test coverage check audit-deps sbom fuzz mutate bench eval-search run check-config list-tools inspect inspect-example docker clean
+.PHONY: help setup deps node hooks models lock lint format typecheck test coverage check audit-deps sbom fuzz mutate bench eval-search demo run check-config list-tools inspect inspect-example docker clean
 
 # uv creates and manages .venv. Any uv on PATH will do. With none, get a private
 # copy without a global install:
@@ -96,6 +96,15 @@ bench: ## Cold start, index build, search and per-call overhead -> docs/benchmar
 
 eval-search: ## Search accuracy at 50/200/1000 tools, semantic vs keyword vs hybrid -> docs/search-eval.md
 	$(PY) evals/search_eval.py --out docs/search-eval.md
+
+# The tape starts a throwaway gateway on 127.0.0.1 with its own config in a
+# temporary folder; your gateway.yaml and audit log are not touched.
+demo: ## Record docs/demo/demo.gif with VHS (docs/demo/README.md)
+	@command -v vhs >/dev/null 2>&1 || { \
+		echo "make demo: VHS is not installed, so the demo cannot be recorded." >&2; \
+		echo "Install it (it also needs ffmpeg): https://github.com/charmbracelet/vhs#installation" >&2; \
+		exit 1; }
+	vhs docs/demo/demo.tape
 
 run: ## Run the gateway over stdio
 	$(PY) -m mcp_gateway
