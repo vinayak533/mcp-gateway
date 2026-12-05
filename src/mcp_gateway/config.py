@@ -558,6 +558,31 @@ class ServeSettings(_Strict):
             "the gateway stops anyway. New calls are refused meanwhile."
         ),
     )
+    read_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = Field(
+        10.0,
+        description=(
+            "HTTP: a client must send a whole request (headers and body) within this many "
+            "seconds of opening the connection or starting the request, else the "
+            "connection is closed (protection against slow-loris clients)."
+        ),
+    )
+    keep_alive_seconds: Annotated[int, Field(ge=1, le=300)] = Field(
+        5, description="HTTP: an idle connection between requests is closed after this long."
+    )
+    max_incomplete_request_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = Field(
+        16384,
+        description=(
+            "HTTP: a request head still incomplete after this many bytes is refused (400)."
+        ),
+    )
+    max_connections: Annotated[int, Field(ge=2)] | None = Field(
+        None,
+        description=(
+            "HTTP: answer 503 once this many connections or requests are open. Off by "
+            "default: idle and slow connections count too, so a cap lets slow clients "
+            "lock out real ones; read_timeout_seconds limits how long they stay."
+        ),
+    )
 
     @model_validator(mode="after")
     def _secure_http(self) -> Self:

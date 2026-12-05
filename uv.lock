@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1481,6 +1481,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anyio" },
     { name = "fastembed" },
+    { name = "h11" },
     { name = "httpx2" },
     { name = "jsonschema" },
     { name = "mcp" },
@@ -1524,6 +1525,7 @@ requires-dist = [
     { name = "anyio", specifier = ">=4.16,<5" },
     { name = "cyclonedx-bom", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
     { name = "fastembed", specifier = ">=0.9.1,<0.10" },
+    { name = "h11", specifier = ">=0.16,<1" },
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170,<7" },
     { name = "jsonschema", specifier = ">=4.26,<5" },

@@ -1771,6 +1771,32 @@ def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = 
     )
 
 
+def uvicorn_config(
+    app: ASGIApp, serve: ServeSettings, *, host: str | None = None, port: int | None = None
+) -> uvicorn.Config:
+    """uvicorn's settings for the HTTP endpoint, from ``serve:``.
+
+    uvicorn has a keep-alive timeout but no timer while a request is arriving, so
+    the h11 protocol is swapped for one with a read deadline (``http_limits.py``).
+    """
+    import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
+
+    from mcp_gateway.http_limits import protocol_class  # noqa: PLC0415
+
+    return uvicorn.Config(
+        app,
+        host=serve.host if host is None else host,
+        port=serve.port if port is None else port,
+        log_config=None,
+        access_log=False,
+        timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
+        http=protocol_class(serve.read_timeout_seconds),
+        timeout_keep_alive=serve.keep_alive_seconds,
+        h11_max_incomplete_event_size=serve.max_incomplete_request_bytes,
+        limit_concurrency=serve.max_connections,
+    )
+
+
 def _require_free_port(host: str, port: int) -> None:
     """Raise ``OSError`` with a readable message if ``host:port`` cannot be bound."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -1823,18 +1849,7 @@ async def run(
 
                 tg.start_soon(serve_stdio)
             else:
-                import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
-
-                http = quiet_uvicorn(
-                    uvicorn.Config(
-                        http_app(server, serve, gateway),
-                        host=serve.host,
-                        port=serve.port,
-                        log_config=None,
-                        access_log=False,
-                        timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
-                    )
-                )
+                http = quiet_uvicorn(uvicorn_config(http_app(server, serve, gateway), serve))
                 log.info("mcp-gateway-guard: listening on http://%s:%d/mcp", serve.host, serve.port)
 
                 async def serve_http(server_: uvicorn.Server) -> None:
