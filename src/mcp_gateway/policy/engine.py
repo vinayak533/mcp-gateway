@@ -2,7 +2,7 @@
 
 No LLM is involved and nothing here does I/O: the same policy, tool name and
 arguments always give the same decision (rate limits aside, which depend on
-the clock).
+the clock, and labels, which depend on what the session read before).
 
 Evaluation order for ``<server>.<tool>``:
 
@@ -11,8 +11,12 @@ Evaluation order for ``<server>.<tool>``:
 2. A ``deny`` rule denies.
 3. Every constraint must pass, else **deny**: ``arguments``, then ``sql``,
    then ``paths``. The first failure is reported.
-4. The rate limit is checked last (so denied calls do not use up the budget).
-5. The rule's decision (``allow`` or ``require_approval``) applies.
+4. Labels (:mod:`mcp_gateway.policy.labels`): a session holding a label in
+   ``blocked_after`` is **denied**; one holding a label in ``approval_after``
+   needs approval.
+5. The rate limit is checked last (so denied calls do not use up the budget).
+6. The rule's decision (``allow`` or ``require_approval``) applies, unless a
+   label asked for approval.
 
 Any exception inside evaluation is itself a **deny** (``rule="internal-error"``).
 Each :class:`PolicyDecision` names the rule and the check that decided it;
@@ -27,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from mcp_gateway.policy.arguments import MISSING, check_argument
+from mcp_gateway.policy.labels import HeldLabel, LabelStore
 from mcp_gateway.policy.models import (
     QUALIFIED_TOOL_NAME,
     ArgumentConstraint,
@@ -51,8 +56,10 @@ class PolicyDecision:
     """The matched rule's ``tool`` pattern, ``default`` or ``internal-error``."""
     check: str | None
     """What decided it: ``decision``, ``arguments.<name>``, ``sql``, ``paths[i]``,
-    ``rate_limit``."""
+    ``labels.<label>``, ``rate_limit``."""
     reason: str
+    held: HeldLabel | None = None
+    """The label behind a ``labels.<label>`` decision: the read that earned it."""
 
     @property
     def allowed(self) -> bool:
@@ -89,9 +96,16 @@ class Explanation:
 class PolicyEngine:
     """Evaluates calls against one immutable :class:`PolicyConfig`."""
 
-    def __init__(self, config: PolicyConfig, limiter: RateLimiter | None = None) -> None:
+    def __init__(
+        self,
+        config: PolicyConfig,
+        limiter: RateLimiter | None = None,
+        labels: LabelStore | None = None,
+    ) -> None:
         self.config = config
         self._limiter = limiter or RateLimiter()
+        self.labels = labels or LabelStore()
+        """Labels per session; kept outside the engine so reloads do not clear them."""
         self._exact: dict[str, ToolRule] = {}
         self._wildcard: dict[str, ToolRule] = {}
         for rule in config.rules:
@@ -143,17 +157,29 @@ class PolicyEngine:
         *,
         session: str = "default",
         count: bool = True,
+        label_scope: str | None = None,
     ) -> PolicyDecision:
         """Decide one call. Never raises: an internal error is a deny.
 
         ``count=False`` skips the rate limit: the call was already counted on
         an earlier round (the retry of an approved call), so it is neither
-        checked nor counted again.
+        checked nor counted again. Labels are always checked.
+
+        ``label_scope`` is whose labels count (the stdio process, or the HTTP
+        principal); it defaults to ``session``.
         """
-        return self._safe_evaluate(tool, arguments, session, count, None)
+        scope = session if label_scope is None else label_scope
+        return self._safe_evaluate(
+            tool, arguments, session=session, scope=scope, count=count, trace=None
+        )
 
     def explain(
-        self, tool: str, arguments: Mapping[str, Any], *, session: str = "default"
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        *,
+        session: str = "default",
+        label_scope: str | None = None,
     ) -> Explanation:
         """:meth:`evaluate`, plus every check it made on the way (``policy explain``).
 
@@ -162,7 +188,10 @@ class PolicyEngine:
         rate limiter: explain on a throwaway engine to leave no trace.
         """
         steps: list[Step] = []
-        decision = self._safe_evaluate(tool, arguments, session, True, steps)
+        scope = session if label_scope is None else label_scope
+        decision = self._safe_evaluate(
+            tool, arguments, session=session, scope=scope, count=True, trace=steps
+        )
         rule = self.rule_for(tool)
         ran = {s.check for s in steps}
         return Explanation(
@@ -189,12 +218,16 @@ class PolicyEngine:
         self,
         tool: str,
         arguments: Mapping[str, Any],
+        *,
         session: str,
+        scope: str,
         count: bool,
         trace: list[Step] | None,
     ) -> PolicyDecision:
         try:
-            return self._evaluate(tool, arguments, session, count, trace)
+            return self._evaluate(
+                tool, arguments, session=session, scope=scope, count=count, trace=trace
+            )
         except Exception:
             log.exception("policy evaluation failed for %s; denying", tool)
             return PolicyDecision(
@@ -205,7 +238,9 @@ class PolicyEngine:
         self,
         tool: str,
         arguments: Mapping[str, Any],
+        *,
         session: str,
+        scope: str,
         count: bool,
         trace: list[Step] | None,
     ) -> PolicyDecision:
@@ -261,6 +296,24 @@ class PolicyEngine:
             if problem:
                 return deny(f"paths[{i}]", problem)
 
+        escalated: HeldLabel | None = None
+        if rule.blocked_after or rule.approval_after:
+            held = self.labels.held(scope)
+            blocked = next((held[n] for n in rule.blocked_after if n in held), None)
+            if blocked is not None:
+                why = f"this session {blocked.describe()}, so {tool} is blocked {blocked.until()}"
+                note("labels", why, "")
+                return PolicyDecision("deny", rule.tool, f"labels.{blocked.label}", why, blocked)
+            escalated = next((held[n] for n in rule.approval_after if n in held), None)
+            if escalated is not None:
+                note(
+                    "labels",
+                    None,
+                    f"needs approval: this session {escalated.describe()}",
+                )
+            else:
+                note("labels", None, f"the session holds none of: {', '.join(rule.label_names)}")
+
         if rule.rate_limit is not None:
             limit = rule.rate_limit
             key = rule.tool if limit.scope == "tool" else f"{rule.tool}\x00{session}"
@@ -271,6 +324,14 @@ class PolicyEngine:
                 return deny("rate_limit", f"rate limit exceeded: {budget}")
             note("rate_limit", None, f"within {budget}")
 
+        if escalated is not None:
+            return PolicyDecision(
+                "require_approval",
+                rule.tool,
+                f"labels.{escalated.label}",
+                f"needs approval: this session {escalated.describe()}",
+                escalated,
+            )
         reason = rule.reason or (
             "allowed by policy" if rule.decision == "allow" else "needs human approval"
         )
@@ -314,6 +375,8 @@ def constraint_checks(rule: ToolRule) -> list[str]:
     if rule.sql is not None:
         checks.append("sql")
     checks += [f"paths[{i}]" for i in range(len(rule.paths))]
+    if rule.blocked_after or rule.approval_after:
+        checks.append("labels")
     if rule.rate_limit is not None:
         checks.append("rate_limit")
     return checks

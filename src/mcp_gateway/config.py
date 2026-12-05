@@ -1190,6 +1190,12 @@ def load_config(
         f"{prefix}rules[{i}] ({rule.tool}): server {rule.server!r} is not defined in {config_name}"
         for i, rule in enumerate(policies.rules)
         if rule.server not in names
+    ] + [
+        f"{prefix}labels.{label}.sources[{i}]: server {source.server!r} is not defined in "
+        f"{config_name}"
+        for label, definition in policies.labels.items()
+        for i, source in enumerate(definition.sources)
+        if source.server not in names
     ]
     if unknown:
         raise ConfigError(policy_path or config_name, unknown)

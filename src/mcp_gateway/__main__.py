@@ -283,6 +283,13 @@ def _policy_parser(commands: Any) -> None:
     explain.add_argument("tool", help="<server>.<tool>")
     explain.add_argument("args", nargs="*", metavar="ARGS")
     explain.add_argument("--session", default="default", help=argparse.SUPPRESS)
+    explain.add_argument(
+        "--label",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="assume the session holds this label (repeat for more)",
+    )
     _config_options(explain, sub=True)
 
     suggest = sub.add_parser(
@@ -715,8 +722,20 @@ def _policy_explain(args: argparse.Namespace) -> int:
         sys.stderr.write(f"mcp-gateway-guard policy explain: {exc}\n")
         return EXIT_CONFIG
     policy, source, mode = _policy_in_use(args)
-    explanation = PolicyEngine(policy).explain(args.tool, arguments, session=args.session)
-    testing.render_explanation(explanation, arguments, sys.stdout, source=source, mode=mode)
+    unknown = [name for name in args.label if name not in policy.labels]
+    if unknown:
+        sys.stderr.write(
+            f"mcp-gateway-guard policy explain: label {unknown[0]!r} is not defined by the "
+            f"policy ({', '.join(sorted(policy.labels)) or 'it defines none'})\n"
+        )
+        return EXIT_CONFIG
+    engine = PolicyEngine(policy)
+    engine.labels.assume(args.session, args.label)
+    explanation = engine.explain(args.tool, arguments, session=args.session)
+    adds = testing.call_labels(policy, args.tool, arguments, explanation.decision)
+    testing.render_explanation(
+        explanation, arguments, sys.stdout, source=source, mode=mode, adds=adds
+    )
     return EXIT_OK
 
 

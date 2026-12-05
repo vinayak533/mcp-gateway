@@ -189,13 +189,7 @@ class PathRule(_Strict):
     @field_validator("denied_names")
     @classmethod
     def _names_only(cls, value: list[str] | None) -> list[str] | None:
-        for pattern in value or []:
-            if not pattern.strip() or "/" in pattern or "\\" in pattern:
-                raise ValueError(
-                    f"{pattern!r}: a denied name is one file or folder name pattern, "
-                    "without '/' or '\\'"
-                )
-        return value
+        return _name_patterns(value, "a denied name")
 
     @field_validator("relative_to")
     @classmethod
@@ -205,6 +199,15 @@ class PathRule(_Strict):
     @property
     def base_dir(self) -> Path:
         return self.relative_to if self.relative_to is not None else self.allowed_dirs[0]
+
+
+def _name_patterns(value: list[str] | None, what: str) -> list[str] | None:
+    for pattern in value or []:
+        if not pattern.strip() or "/" in pattern or "\\" in pattern:
+            raise ValueError(
+                f"{pattern!r}: {what} is one file or folder name pattern, without '/' or '\\'"
+            )
+    return value
 
 
 def _resolve(path: Path, info: ValidationInfo) -> Path:
@@ -242,6 +245,125 @@ class ResultRule(_Strict):
         return value
 
 
+# --------------------------------------------------------------------------- #
+# Information-flow labels (docs/design/taint.md)
+# --------------------------------------------------------------------------- #
+LABEL_NAME_PATTERN = rf"^{_SERVER_PART}$"
+LabelName = Annotated[str, Field(pattern=LABEL_NAME_PATTERN)]
+
+
+class PathSource(_Strict):
+    """A path argument whose file or folder names put a label on the session."""
+
+    argument: str = "path"
+    names: Annotated[list[str], Field(min_length=1)] = Field(
+        description=(
+            "Glob patterns (*, ?, [..]) for file or folder names, e.g. ['.env', '.env.*', "
+            "'*.pem', 'secrets']. Matched, ignoring case, against every name on the way to "
+            "the file: as written, and after symlinks are followed."
+        )
+    )
+    relative_to: Path | None = Field(
+        None,
+        description=(
+            "Folder a relative path is read from (the downstream server's root). Defaults "
+            "to the base folder of the tool rule's path check on the same argument."
+        ),
+    )
+
+    @field_validator("names")
+    @classmethod
+    def _names_only(cls, value: list[str]) -> list[str]:
+        _name_patterns(value, "a label source name")
+        return value
+
+    @field_validator("relative_to")
+    @classmethod
+    def _resolve_base(cls, value: Path | None, info: ValidationInfo) -> Path | None:
+        return None if value is None else _resolve(value, info)
+
+
+class SqlSource(_Strict):
+    """A SQL argument whose statement reads one of ``tables``."""
+
+    argument: str | None = Field(
+        None, description="Defaults to the tool rule's sql.argument, else 'sql'."
+    )
+    tables: Annotated[list[str], Field(min_length=1)]
+    dialect: SqlDialect | None = Field(
+        None, description="Defaults to the server's pinned dialect (servers: {db: ...})."
+    )
+
+    @field_validator("tables")
+    @classmethod
+    def _names(cls, value: list[str]) -> list[str]:
+        for table in value:
+            if not table.strip():
+                raise ValueError("a table name cannot be empty")
+        return value
+
+
+class LabelSource(_Strict):
+    """Which calls (or resource reads) put a label on the session."""
+
+    tool: Annotated[str, Field(pattern=TOOL_PATTERN)] | None = Field(
+        None, description="<server>.<tool> or <server>.*"
+    )
+    resource: Annotated[str, Field(pattern=rf"^{_SERVER_PART}$")] | None = Field(
+        None, description="A server whose resources/read carries the label."
+    )
+    uris: Annotated[list[str], Field(min_length=1)] | None = Field(
+        None, description="With resource: regular expressions; only URIs one matches in full."
+    )
+    paths: PathSource | None = None
+    sql: SqlSource | None = None
+
+    @field_validator("uris")
+    @classmethod
+    def _patterns_compile(cls, value: list[str] | None) -> list[str] | None:
+        for pattern in value or []:
+            problem = pattern_problem(pattern)
+            if problem:
+                raise ValueError(f"{pattern!r}: {problem}")
+        return value
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> Self:
+        if (self.tool is None) == (self.resource is None):
+            raise ValueError("a label source names exactly one of tool or resource")
+        if self.resource is not None and (self.paths is not None or self.sql is not None):
+            raise ValueError("paths and sql apply to tool sources, not resource sources")
+        if self.tool is not None and self.uris is not None:
+            raise ValueError("uris applies to resource sources, not tool sources")
+        if self.paths is not None and self.sql is not None:
+            raise ValueError("a label source has paths or sql, not both")
+        return self
+
+    @property
+    def server(self) -> str:
+        return self.resource if self.resource is not None else str(self.tool).split(".", 1)[0]
+
+    def covers(self, tool: str) -> bool:
+        """Whether this (tool) source applies to calls of ``tool``."""
+        if self.tool is None:
+            return False
+        if self.tool.endswith(".*"):
+            return tool.partition(".")[0] == self.server and "." in tool
+        return tool == self.tool
+
+
+class LabelDefinition(_Strict):
+    description: str | None = Field(None, description="What the label means; shown in explain.")
+    sources: Annotated[list[LabelSource], Field(min_length=1)]
+    expires_after_seconds: PositiveFloat | None = Field(
+        None,
+        description=(
+            "A session drops the label this long after its last matching read. "
+            "Default: never (the label lasts as long as the session)."
+        ),
+    )
+
+
 class ToolRule(_Strict):
     tool: Annotated[str, Field(pattern=TOOL_PATTERN)]
     decision: Decision
@@ -249,6 +371,14 @@ class ToolRule(_Strict):
     arguments: dict[str, ArgumentConstraint] = Field(default_factory=dict)
     sql: SqlRule | None = None
     paths: list[PathRule] = Field(default_factory=list)
+    blocked_after: list[LabelName] = Field(
+        default_factory=list,
+        description="Deny the call while the session holds any of these labels.",
+    )
+    approval_after: list[LabelName] = Field(
+        default_factory=list,
+        description="Ask a person while the session holds any of these labels.",
+    )
     rate_limit: RateLimit | None = None
     result: ResultRule | None = None
 
@@ -260,14 +390,35 @@ class ToolRule(_Strict):
     def is_wildcard(self) -> bool:
         return self.tool.endswith(".*")
 
+    @property
+    def label_names(self) -> list[str]:
+        """Every label this rule acts on, blocked first."""
+        return [*self.blocked_after, *self.approval_after]
+
     @model_validator(mode="after")
     def _consistent(self) -> Self:
-        has_constraints = bool(self.arguments or self.sql or self.paths or self.rate_limit)
+        has_constraints = bool(
+            self.arguments
+            or self.sql
+            or self.paths
+            or self.rate_limit
+            or self.blocked_after
+            or self.approval_after
+        )
         if self.decision == "deny" and (has_constraints or self.result is not None):
             raise ValueError("a deny rule cannot have constraints; they would never be checked")
         checked = [p.argument for p in self.paths] + ([self.sql.argument] if self.sql else [])
         if len(set(checked)) != len(checked):
             raise ValueError("the same argument is used by more than one sql/path rule")
+        for field in ("blocked_after", "approval_after"):
+            names = getattr(self, field)
+            if len(set(names)) != len(names):
+                raise ValueError(f"{field} has duplicates")
+        both = sorted(set(self.blocked_after) & set(self.approval_after))
+        if both:
+            raise ValueError(
+                f"label {both[0]!r} is in both blocked_after and approval_after; pick one"
+            )
         return self
 
 
@@ -348,12 +499,28 @@ class PolicyConfig(_Strict):
     servers: dict[Annotated[str, Field(pattern=rf"^{_SERVER_PART}$")], ServerPolicy] = Field(
         default_factory=dict
     )
+    labels: dict[LabelName, LabelDefinition] = Field(
+        default_factory=dict,
+        description="Information-flow labels; see docs/policies.md#labels.",
+    )
     rules: list[ToolRule] = Field(default_factory=list)
 
     @property
     def server_names(self) -> set[str]:
-        """Every server this policy names, in rules or under ``servers:``."""
-        return {r.server for r in self.rules} | set(self.servers)
+        """Every server this policy names, in rules, under ``servers:`` or in label sources."""
+        return (
+            {r.server for r in self.rules}
+            | set(self.servers)
+            | {s.server for label in self.labels.values() for s in label.sources}
+        )
+
+    def rule_for(self, tool: str) -> ToolRule | None:
+        """The rule for ``tool`` (exact, else its server's wildcard), without name checks."""
+        exact = next((r for r in self.rules if r.tool == tool), None)
+        if exact is not None:
+            return exact
+        server = tool.partition(".")[0]
+        return next((r for r in self.rules if r.is_wildcard and r.server == server), None)
 
     @model_validator(mode="after")
     def _pin_sql_dialects(self) -> Self:
@@ -400,6 +567,77 @@ class PolicyConfig(_Strict):
             ]
             object.__setattr__(self, "rules", rules)
         return self
+
+    @model_validator(mode="after")
+    def _labels_consistent(self) -> Self:
+        """Every label a rule names is defined, every defined label is used, and every
+        source can be matched exactly (runs after the SQL dialects are pinned)."""
+        for rule in self.rules:
+            for name in rule.label_names:
+                if name not in self.labels:
+                    raise ValueError(
+                        f"{rule.tool}: label {name!r} is not defined under labels: "
+                        "(a misspelt label would block nothing)"
+                    )
+        used = {name for rule in self.rules for name in rule.label_names}
+        for name in self.labels:
+            if name not in used:
+                raise ValueError(
+                    f"label {name!r} is not named by any rule's blocked_after or "
+                    "approval_after, so it would block nothing: use it or remove it"
+                )
+        resolved = {
+            name: label.model_copy(
+                update={"sources": [self._resolved_source(name, s) for s in label.sources]}
+            )
+            for name, label in self.labels.items()
+        }
+        object.__setattr__(self, "labels", resolved)
+        return self
+
+    def _resolved_source(self, label: str, source: LabelSource) -> LabelSource:
+        """Fill in what a source leaves to the rule: the path base, SQL argument, dialect."""
+        where = f"label {label!r}, source {source.tool or source.resource}"
+        rule = self.rule_for(source.tool) if source.tool is not None else None
+        if source.paths is not None:
+            paths = source.paths
+            base = paths.relative_to
+            if base is None and rule is not None:
+                base = next((p.base_dir for p in rule.paths if p.argument == paths.argument), None)
+            if base is None:
+                raise ValueError(
+                    f"{where}: paths needs relative_to (the folder a relative path is read "
+                    f"from), because no rule for it checks argument {paths.argument!r}"
+                )
+            return source.model_copy(
+                update={"paths": paths.model_copy(update={"relative_to": base})}
+            )
+        if source.sql is not None:
+            sql = source.sql
+            argument = sql.argument or (rule.sql.argument if rule and rule.sql else "sql")
+            pinned = (
+                self.servers[source.server].sql_dialect if source.server in self.servers else None
+            )
+            if pinned is None:
+                pinned = next(
+                    (r.sql.dialect for r in self.rules if r.sql and r.server == source.server),
+                    None,
+                )
+            if pinned is not None and sql.dialect is not None and sql.dialect != pinned:
+                raise ValueError(
+                    f"{where}: sql dialect {sql.dialect} contradicts the {pinned} of server "
+                    f"{source.server!r}"
+                )
+            dialect = sql.dialect or pinned
+            if dialect is None:
+                raise ValueError(
+                    f"{where}: the SQL dialect is unknown: add servers: {{{source.server}: "
+                    "{sql_dialect: sqlite}} (or postgres, mysql, ...)"
+                )
+            return source.model_copy(
+                update={"sql": sql.model_copy(update={"argument": argument, "dialect": dialect})}
+            )
+        return source
 
     @field_validator("default", mode="before")
     @classmethod

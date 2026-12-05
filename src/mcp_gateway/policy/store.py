@@ -4,7 +4,7 @@ A changed file is validated exactly like at startup (including that every
 rule's server exists in gateway.yaml). If the new file is invalid, the
 **last valid policy stays in force** and the error is logged; the gateway
 never runs with a half-loaded policy, and never with no policy. Rate-limit
-counters survive reloads.
+counters and session labels survive reloads.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import anyio
 
 from mcp_gateway.config import ConfigError, load_policy_config
 from mcp_gateway.policy.engine import PolicyEngine
+from mcp_gateway.policy.labels import LabelStore
 from mcp_gateway.policy.models import PolicyConfig
 from mcp_gateway.policy.ratelimit import RateLimiter
 
@@ -34,6 +35,7 @@ class PolicyStore:
         known_servers: Collection[str],
         *,
         limiter: RateLimiter | None = None,
+        labels: LabelStore | None = None,
         on_reload: ReloadCallback | None = None,
         loader: Callable[[], PolicyConfig] | None = None,
     ) -> None:
@@ -44,7 +46,10 @@ class PolicyStore:
         self._loader = loader
         self._known = frozenset(known_servers)
         self._limiter = limiter or RateLimiter()
-        self._engine = PolicyEngine(initial, self._limiter)
+        self.labels = labels or LabelStore()
+        self._engine = PolicyEngine(initial, self._limiter, self.labels)
+        self.orphaned_labels: list[str] = []
+        """Labels sessions hold that the last loaded policy does not define."""
         self._on_reload = on_reload
         self._signature = self._stat()
         self._settling: tuple[int, int] | None = None
@@ -114,9 +119,19 @@ class PolicyStore:
             log.exception("%s", message)
             self._notify(ok=False, message=message)
             return False
-        self._engine = PolicyEngine(config, self._limiter)
+        self._engine = PolicyEngine(config, self._limiter, self.labels)
         self.version += 1
         message = f"policy reloaded from {self.path.name} ({len(config.rules)} rules)"
+        # A label records what a session read; the new policy may no longer define it.
+        # Held labels are kept (a later policy may define them again), but a renamed
+        # label silently lifts its blocks, so say so.
+        self.orphaned_labels = sorted(self.labels.names_in_use() - set(config.labels))
+        if self.orphaned_labels:
+            log.warning(
+                "policy reload: sessions hold label(s) the new policy does not define, so "
+                "they block nothing now: %s",
+                ", ".join(self.orphaned_labels),
+            )
         # The single-file form: gateway.yaml changed. Only its policy is re-read here;
         # servers and settings need a restart.
         log.info("%s", message)

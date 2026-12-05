@@ -102,6 +102,7 @@ from mcp_gateway.index import (
 from mcp_gateway.logging_setup import RUN_ID, correlation_id, known_secrets
 from mcp_gateway.passthrough import SCHEME, Passthrough, PassthroughError
 from mcp_gateway.policy.engine import PolicyDecision
+from mcp_gateway.policy.labels import ANSWERED, LabelHit, expiries, source_hits
 from mcp_gateway.policy.store import PolicyStore
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
 from mcp_gateway.sanitize import (
@@ -235,10 +236,17 @@ class CallContext:
     progress: ProgressFnT | None = None
     """Relays the downstream server's progress notifications to the client (a no-op
     when the client sent no progress token)."""
+    label_scope: str | None = None
+    """Whose information-flow labels this call reads and adds (``stdio``: the
+    gateway process; ``http``: the bearer-token principal). Defaults to ``session``."""
 
     @property
     def modern(self) -> bool:
         return self.protocol_version in MODERN_PROTOCOL_VERSIONS
+
+    @property
+    def scope(self) -> str:
+        return self.session if self.label_scope is None else self.label_scope
 
 
 class _Denied(Exception):
@@ -257,6 +265,29 @@ def _error_result(message: str, cid: str, code: str) -> mcp_types.CallToolResult
         is_error=True,
         meta={META_CID: cid, META_ERROR: tool_error_meta(code, cid)},
     )
+
+
+def _without_text(relay_to: ProgressFnT) -> ProgressFnT:
+    """Relay progress numbers but not the message text (for calls that add labels)."""
+
+    async def relay(progress: float, total: float | None, message: str | None) -> None:
+        await relay_to(progress, total, None)
+
+    return relay
+
+
+def _decision_fields(decision: PolicyDecision) -> dict[str, Any]:
+    """The audit fields of a policy decision (with the label read behind it, if any)."""
+    fields: dict[str, Any] = {
+        "decision": decision.decision,
+        "rule": decision.rule,
+        "check": decision.check,
+        "reason": decision.reason,
+    }
+    if decision.held is not None:
+        fields["label"] = decision.held.label
+        fields["label_source"] = decision.held.source_record()
+    return fields
 
 
 def _json_size(value: Any) -> int:
@@ -655,7 +686,12 @@ class Gateway:
 
     def _on_policy_reload(self, ok: bool, message: str) -> None:
         self._policy_reload_failed = not ok
-        self.audit.try_write("policy.reload", ok=ok, message=message, version=self.policy.version)
+        extra: dict[str, Any] = {}
+        if ok and self.policy.orphaned_labels:
+            extra["labels_orphaned"] = self.policy.orphaned_labels
+        self.audit.try_write(
+            "policy.reload", ok=ok, message=message, version=self.policy.version, **extra
+        )
 
     async def _reindex_on_change(self) -> None:
         while True:
@@ -972,15 +1008,9 @@ class Gateway:
             ctx.request_state, tool=tool, arguments=arguments, session=ctx.session
         )
         decision = self.policy.engine.evaluate(
-            tool, arguments, session=ctx.session, count=not resuming
+            tool, arguments, session=ctx.session, count=not resuming, label_scope=ctx.scope
         )
-        record.update(
-            decision=decision.decision,
-            rule=decision.rule,
-            check=decision.check,
-            reason=decision.reason,
-            policy_version=self.policy.version,
-        )
+        record.update(_decision_fields(decision), policy_version=self.policy.version)
         mode = self.config.policy.mode
         needs_answer = mode == "enforce" and decision.decision == "require_approval"
         if has_state and not needs_answer:
@@ -995,6 +1025,8 @@ class Gateway:
             record.update(mode=mode, enforced=False)
             if mode == "dry-run":
                 record["status"] = "dry_run"
+                if not decision.denied:
+                    self._dry_run_labels(tool, arguments, ctx.scope, cid, record)
                 return _error_result(self._dry_run_text(tool, decision), cid, "dry_run")
             return await self._forward_logged(tool, arguments, decision, cid, record, ctx=ctx)
 
@@ -1063,7 +1095,12 @@ class Gateway:
         return tool not in self.changed_tools
 
     async def _still_approvable(
-        self, tool: str, arguments: Mapping[str, Any], req: ApprovalRequest, session: str
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        req: ApprovalRequest,
+        session: str,
+        scope: str,
     ) -> bool:
         """After a person approved: is the call they saw still the call that would run?
 
@@ -1074,18 +1111,80 @@ class Gateway:
         only if the tool still has the definition the person was shown and the
         policy still lets the call through, with or without approval. The tool list
         is fetched from the server again first: a change it did not announce would
-        otherwise only show at the next health probe.
+        otherwise only show at the next health probe. And the session must not have
+        gained a label the rule acts on: the person approved without knowing of it.
         """
         if not await self._recheck(tool, req.id):
             return False
         if tool not in self._visible or self._pins.get(tool) != req.definition:
             log.warning("approval %s: %s changed while waiting; denying", req.id, tool)
             return False
-        again = self.policy.engine.evaluate(tool, arguments, session=session, count=False)
+        again = self.policy.engine.evaluate(
+            tool, arguments, session=session, count=False, label_scope=scope
+        )
         if again.denied:
             log.warning("approval %s: the policy now denies %s; denying", req.id, tool)
             return False
-        return True
+        return not self._labels_gained(tool, scope, req)
+
+    def _relevant_labels(self, tool: str, scope: str) -> frozenset[str]:
+        """The labels ``tool``'s rule acts on that ``scope`` holds now."""
+        rule = self.policy.engine.rule_for(tool)
+        if rule is None or not rule.label_names:
+            return frozenset()
+        held = self.policy.labels.held(scope)
+        return frozenset(name for name in rule.label_names if name in held)
+
+    def _labels_gained(self, tool: str, scope: str, req: ApprovalRequest) -> bool:
+        gained = sorted(self._relevant_labels(tool, scope) - req.labels)
+        if gained:
+            log.warning(
+                "approval %s: the session gained label(s) %s while the person was deciding; "
+                "denying",
+                req.id,
+                ", ".join(gained),
+            )
+        return bool(gained)
+
+    def _history(self, scope: str) -> str | None:
+        """What the session has read, for approval prompts (``None`` if it holds no label)."""
+        held = self.policy.labels.held(scope)
+        if not held:
+            return None
+        reads = "; ".join(h.describe() for h in sorted(held.values(), key=lambda h: h.at or 0))
+        return f"{reads}. Check that the arguments do not carry that data out."
+
+    def _source_hits(self, tool: str, arguments: Mapping[str, Any]) -> list[LabelHit]:
+        """The labels this call adds if it runs; worked out before it is forwarded."""
+        try:
+            return source_hits(self.policy.engine.config, tool, arguments)
+        except Exception:
+            log.exception("%s: working out the call's labels failed; denying", tool)
+            raise _Denied(
+                "internal_error",
+                "mcp-gateway: internal error while checking what the call reads; it was not run",
+            ) from None
+
+    def _dry_run_labels(
+        self, tool: str, arguments: Mapping[str, Any], scope: str, cid: str, record: dict[str, Any]
+    ) -> None:
+        """A dry-run call the policy would let run adds its labels as if it had run, so
+        the verdicts reported for later calls are the ones enforce mode would give."""
+        hits = self._source_hits(tool, arguments)
+        if hits and self.policy.labels.admits(scope):
+            self._add_labels(scope, hits, tool, cid, record)
+
+    def _add_labels(
+        self, scope: str, hits: list[LabelHit], tool: str, cid: str, record: dict[str, Any]
+    ) -> None:
+        names = self.policy.labels.add(
+            scope,
+            hits,
+            tool=tool,
+            correlation_id=cid,
+            expires=expiries(self.policy.engine.config),
+        )
+        record["labels_added"] = names
 
     async def _forward_logged(
         self,
@@ -1097,7 +1196,24 @@ class Gateway:
         *,
         ctx: CallContext,
     ) -> mcp_types.CallToolResult:
-        """Steps 6 and 7: the ``forward`` audit entry (or a denial), then the call."""
+        """Steps 6 and 7: the ``forward`` audit entry (or a denial), then the call.
+
+        A call that matches a label source adds its labels once downstream output
+        for it may reach the agent (:data:`~mcp_gateway.policy.labels.ANSWERED`),
+        before the result is returned; its progress messages are relayed without
+        their text, which could carry data before the label is in place.
+        """
+        hits = self._source_hits(tool, arguments)
+        progress = ctx.progress
+        if hits:
+            if not self.policy.labels.admits(ctx.scope):
+                raise _Denied(
+                    "denied",
+                    f"Denied: {tool} reads labelled data, and the gateway cannot record labels "
+                    "for another session (its label store is full), so it was not run.",
+                )
+            if progress is not None:
+                progress = _without_text(progress)
         try:
             self.audit.write(
                 "forward", correlation_id=cid, tool=tool, arguments=arguments, rule=decision.rule
@@ -1107,7 +1223,14 @@ class Gateway:
                 "audit_unavailable", "Denied: the audit log cannot be written, so nothing runs."
             ) from None
 
-        raw = await self._forward(tool, arguments, ctx.progress)
+        try:
+            raw = await self._forward(tool, arguments, progress)
+        except _Denied as failed:
+            if hits and failed.status in ANSWERED:
+                self._add_labels(ctx.scope, hits, tool, cid, record)
+            raise
+        if hits:
+            self._add_labels(ctx.scope, hits, tool, cid, record)
         rule = self.policy.engine.rule_for(tool)
         policy = ResultPolicy.build(
             rule.result if rule is not None else None,
@@ -1233,7 +1356,7 @@ class Gateway:
             # a request without a pin would match), so the state is consumed as stale.
             if not await self._recheck(tool, "resume"):
                 definition = "<changed or unconfirmed>"
-            resumed, _ = self.elicitations.resume(
+            resumed, pending = self.elicitations.resume(
                 ctx.request_state,
                 ctx.input_responses,
                 tool=tool,
@@ -1241,7 +1364,16 @@ class Gateway:
                 session=ctx.session,
                 definition=definition,
             )
+            if (
+                resumed.approved
+                and pending is not None
+                and self._labels_gained(tool, ctx.scope, pending)
+            ):
+                return ApprovalOutcome.deny(resumed.approver, "stale")
             return resumed
+        held = self.policy.labels.held(ctx.scope)
+        if held:
+            record["labels_held"] = sorted(held)
         req = ApprovalRequest(
             tool=tool,
             arguments=arguments,
@@ -1249,6 +1381,8 @@ class Gateway:
             reason=decision.reason,
             correlation_id=cid,
             definition=definition,
+            labels=self._relevant_labels(tool, ctx.scope),
+            history=self._history(ctx.scope),
         )
         record["approval_id"] = req.id
         outcome: ApprovalOutcome | None = None
@@ -1273,7 +1407,9 @@ class Gateway:
                 break
         if outcome is None:
             return ApprovalOutcome.deny("none", "unavailable")
-        if outcome.approved and not await self._still_approvable(tool, arguments, req, ctx.session):
+        if outcome.approved and not await self._still_approvable(
+            tool, arguments, req, ctx.session, ctx.scope
+        ):
             return ApprovalOutcome.deny(outcome.approver, "stale")
         return outcome
 
@@ -1451,7 +1587,9 @@ class GatewayMCPServer(MCPServer[Any]):
         if not text.startswith(SCHEME):
             return await super().read_resource(uri, context)
         try:
-            result = await self._gateway.passthrough.read_resource(text, _session_of(context))
+            result = await self._gateway.passthrough.read_resource(
+                text, _session_of(context), _label_scope_of(context)
+            )
         except PassthroughError as exc:
             raise exc.to_mcp() from None
         out = []
@@ -1516,6 +1654,27 @@ def _session_key(ctx: Context) -> str:
     return f"conn:{id(connection):x}"
 
 
+def _label_scope(ctx: Context) -> str:
+    """Whose information-flow labels a request reads and adds (docs/design/taint.md).
+
+    Not the session key: over HTTP a client can drop its ``mcp-session-id`` and
+    open a new session at will (and 2026-07-28 requests have none), which would
+    shed every label. So labels belong to the principal: everyone holding the
+    bearer token is one. Over stdio the gateway process serves one client.
+    """
+    return "http" if ctx.headers is not None else "stdio"
+
+
+def _label_scope_of(ctx: Context[Any, Any] | None) -> str:
+    """:func:`_label_scope`, or ``unknown`` outside a request (direct calls in tests)."""
+    if ctx is None:
+        return "unknown"
+    try:
+        return _label_scope(ctx)
+    except (AttributeError, ValueError, LookupError):
+        return "unknown"
+
+
 def _call_context(ctx: Context) -> CallContext:
     rc = ctx.request_context
     caps = ctx.client_capabilities
@@ -1541,6 +1700,7 @@ def _call_context(ctx: Context) -> CallContext:
         input_responses=ctx.input_responses,
         elicit=elicit,
         progress=relay_progress,
+        label_scope=_label_scope(ctx),
     )
 
 

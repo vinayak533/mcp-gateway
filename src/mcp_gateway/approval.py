@@ -111,6 +111,11 @@ class ApprovalRequest:
     definition: str | None = None
     """Fingerprint of the tool's definition when the person was asked. An approval
     only covers that definition: if the tool changes while they decide, it is void."""
+    labels: frozenset[str] = frozenset()
+    """The labels the rule acts on that the session held when the person was asked.
+    An approval only covers that state: a label gained while they decide voids it."""
+    history: str | None = None
+    """What the session has read (its labels), shown to the person deciding."""
 
     @property
     def fingerprint(self) -> str:
@@ -129,10 +134,12 @@ class ApprovalRequest:
 
     def message(self) -> str:
         """Plain-text description of exactly what will run."""
+        history = f"Session history: {self.history}\n" if self.history else ""
         return (
             f"mcp-gateway: approval needed (request {self.id})\n"
             f"Tool: {self.tool}\n"
             f"Policy rule: {self.rule} ({self.reason})\n"
+            f"{history}"
             f"Arguments (exactly what will be sent):\n{self.arguments_text()}\n"
         )
 
