@@ -102,11 +102,12 @@ See [its README](../bypass-corpus/README.md) for the format.
 
 | file | cases | attacks | must stay allowed |
 | --- | --- | --- | --- |
-| `sql.yaml` | 90 | 77 | 13 |
-| `paths.yaml` | 76 | 59 | 17 |
+| `sql.yaml` | 134 | 114 | 20 |
+| `paths.yaml` | 104 | 82 | 22 |
 | `arguments.yaml` | 39 | 32 | 7 |
 | `tools.yaml` | 27 | 24 | 3 |
-| `injection.yaml` | 25 | 20 | 5 |
+| `injection.yaml` | 32 | 26 | 6 |
+| **all five** | **336** | **278** | **58** |
 
 A case can also pin the *check* that must decide it and a phrase of the
 *reason*. A UNC path must be refused by the UNC check, before anything
