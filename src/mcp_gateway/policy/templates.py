@@ -1344,6 +1344,103 @@ GITLAB = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# google-drive: Google's hosted Drive MCP server (drivemcp.googleapis.com)
+# --------------------------------------------------------------------------- #
+# The tool names are in the toolset table of the source page (last updated
+# 2026-12-04), read on 2026-12-07: 18 tools on /mcp/v1, 12 of them on /mcp/v1self.
+_GDRIVE_SOURCE = "https://developers.google.com/workspace/drive/api/reference/mcp"
+_GDRIVE_READS = (
+    "search_files",
+    "list_recent_files",
+    "list_shared_drives",
+    "read_file_content",
+    "download_file_content",
+    "get_file_metadata",
+    "get_file_permissions",
+    "get_shared_drive_metadata",
+    "list_file_revisions",
+)
+_GDRIVE_WRITES = (
+    ("create_file", "Creates a file in your Drive."),
+    ("copy_file", "Copies a file."),
+    ("update_file", "Changes a file."),
+    ("upload_file_revision", "Replaces a file's content with a new revision."),
+    ("add_comment_reply", "Replies to a comment as you."),
+    ("resolve_comment_thread", "Resolves a comment thread."),
+    ("request_access", "Asks a file's owner for access in your name."),
+    ("trash_file", "Moves a file to the trash."),
+)
+
+
+def _gdrive_rules() -> str:
+    out = [
+        "  # google-drive template: reading and searching run (rate-limited); creating,",
+        "  # changing, copying, commenting and trashing need a person's yes. Sharing is",
+        "  # denied: it gives someone else your files. The server signs in with",
+        "  # Google OAuth: run it through a proxy that does, or send a token in headers.",
+    ]
+    for tool in _GDRIVE_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 120, per_seconds: 60}",
+        ]
+    for tool, reason in _GDRIVE_WRITES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            f"    reason: {reason}",
+        ]
+    out += [
+        "  - tool: <<server>>.share_file",
+        "    decision: deny",
+        "    reason: Gives other people access to your files.",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the google-drive template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+GOOGLE_DRIVE = Template(
+    name="google-drive",
+    title="Google Drive, read freely and approve changes",
+    description=(
+        "Google's Drive MCP server (drivemcp.googleapis.com): reads and search run "
+        "(rate-limited); changes, comments and trashing need approval; sharing is denied."
+    ),
+    match=("drivemcp.googleapis.com",),
+    aliases=("gdrive", "drive"),
+    source=_GDRIVE_SOURCE,
+    rules=_sourced(_GDRIVE_SOURCE, "Google's Drive MCP server docs (2026-12-04)", _gdrive_rules()),
+    # The rules check tool names only, so the samples leave arguments out rather
+    # than guess the hosted server's parameter names.
+    samples="""\
+- name: search files
+  tool: <<server>>.search_files
+  expect: allow
+- name: read a document
+  tool: <<server>>.read_file_content
+  expect: allow
+- name: change a file
+  tool: <<server>>.update_file
+  expect: require_approval
+- name: move a file to the trash
+  tool: <<server>>.trash_file
+  expect: require_approval
+  rule: <<server>>.trash_file
+- name: share a file
+  tool: <<server>>.share_file
+  expect: deny
+  rule: <<server>>.share_file
+- name: an unknown tool
+  tool: <<server>>.delete_file_forever
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -1359,6 +1456,7 @@ TEMPLATES: dict[str, Template] = {
         NOTION,
         STRIPE,
         GITLAB,
+        GOOGLE_DRIVE,
     )
 }
 
