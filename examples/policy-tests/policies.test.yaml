@@ -1,0 +1,67 @@
+# Sample calls to the example servers and the verdict config/policies.yaml must
+# give each one. Run it with
+#
+#   mcp-gateway-guard policy test examples/policy-tests/policies.test.yaml
+#
+# CI runs it through the policy-test action (actions/policy-test), so a change
+# to the policy that breaks one of these verdicts fails the pull request with an
+# annotation on the case's line.
+version: 1
+policy: ../../config/policies.yaml
+tests:
+  - name: the weather is read-only fake data
+    tool: weather.get_forecast
+    arguments: {city: Paris, days: 3}
+    expect: allow
+  - name: a city name longer than 80 characters
+    tool: weather.get_weather
+    arguments: {city: "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch-and-then-some-more-text"}
+    expect: deny
+    check: arguments.city
+  - name: a read-only query runs
+    tool: sqlite.run_query
+    arguments: {sql: "SELECT id, title FROM notes ORDER BY id LIMIT 5"}
+    expect: allow
+  - name: a delete through the query tool is denied
+    tool: sqlite.run_query
+    arguments: {sql: "DELETE FROM notes"}
+    expect: deny
+    check: sql
+  - name: two statements in one query are denied
+    tool: sqlite.run_query
+    arguments: {sql: "SELECT 1; DROP TABLE notes"}
+    expect: deny
+    check: sql
+  - name: the query rate limit holds
+    tool: sqlite.run_query
+    arguments: {sql: "SELECT 1"}
+    repeat: 31
+    expect: deny
+    check: rate_limit
+  - name: adding a note needs approval
+    tool: sqlite.add_note
+    arguments: {title: hello, body: world}
+    expect: require_approval
+    rule: sqlite.add_note
+  - name: deleting a note is denied
+    tool: sqlite.delete_note
+    arguments: {note_id: 1}
+    expect: deny
+    rule: sqlite.delete_note
+  - name: reading a file in the sandbox
+    tool: files.read_file
+    arguments: {path: hello.txt}
+    expect: allow
+  - name: climbing out of the sandbox
+    tool: files.read_file
+    arguments: {path: ../../config/gateway.yaml}
+    expect: deny
+    check: paths[0]
+  - name: writing a file needs approval
+    tool: files.write_file
+    arguments: {path: notes.txt, content: hi}
+    expect: require_approval
+  - name: a tool with no rule is denied
+    tool: files.delete_file
+    arguments: {path: hello.txt}
+    expect: deny
