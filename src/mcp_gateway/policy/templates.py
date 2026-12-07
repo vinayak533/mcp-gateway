@@ -67,6 +67,11 @@ def _fill(text: str, server: str, project: str) -> str:
     return text.replace("<<server>>", server).replace("<<project>>", project)
 
 
+def _sourced(source: str, read: str, rules: str) -> str:
+    """``rules`` opening with where their tool names come from (``Template.source``)."""
+    return f"  # Tool names from {read}:\n  # {source}\n" + rules
+
+
 # --------------------------------------------------------------------------- #
 # filesystem: @modelcontextprotocol/server-filesystem
 # --------------------------------------------------------------------------- #
@@ -571,8 +576,89 @@ FETCH = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# memory: @modelcontextprotocol/server-memory (the reference knowledge-graph server)
+# --------------------------------------------------------------------------- #
+_MEMORY_SOURCE = (
+    "https://github.com/modelcontextprotocol/servers/blob/"
+    "e849e7cd19678b358ec1cd0465a74e122b6443c1/src/memory/index.ts"
+)
+
+MEMORY = Template(
+    name="memory",
+    title="Memory (knowledge graph), approve what it remembers",
+    description=(
+        "@modelcontextprotocol/server-memory: reading the graph runs; creating, adding to "
+        "and deleting from it need approval."
+    ),
+    match=("server-memory",),
+    source=_MEMORY_SOURCE,
+    rules=_sourced(
+        _MEMORY_SOURCE,
+        "@modelcontextprotocol/server-memory 2.2.3",
+        """  # memory template: reading the graph runs. Anything that writes to it needs a
+  # person's yes: a page the agent read can ask it to "remember" something false,
+  # and later sessions trust what is stored. Deleting cannot be undone.
+  - tool: <<server>>.read_graph
+    decision: allow
+  - tool: <<server>>.search_nodes
+    decision: allow
+  - tool: <<server>>.open_nodes
+    decision: allow
+  - tool: <<server>>.create_entities
+    decision: require_approval
+    reason: Stores new entities that later sessions will trust.
+  - tool: <<server>>.create_relations
+    decision: require_approval
+    reason: Stores new relations that later sessions will trust.
+  - tool: <<server>>.add_observations
+    decision: require_approval
+    reason: Stores new facts that later sessions will trust.
+  - tool: <<server>>.delete_entities
+    decision: require_approval
+    reason: Deletes entities with their relations and observations; cannot be undone.
+  - tool: <<server>>.delete_observations
+    decision: require_approval
+    reason: Deletes stored facts; cannot be undone.
+  - tool: <<server>>.delete_relations
+    decision: require_approval
+    reason: Deletes stored relations; cannot be undone.
+  - tool: <<server>>.*
+    decision: deny
+    reason: Not covered by the memory template; add a rule if you need it.
+""",
+    ),
+    samples="""- name: search the graph
+  tool: <<server>>.search_nodes
+  arguments: {query: deploy}
+  expect: allow
+- name: open entities by name
+  tool: <<server>>.open_nodes
+  arguments: {names: [mcp-gateway]}
+  expect: allow
+- name: remember a new entity
+  tool: <<server>>.create_entities
+  arguments:
+    entities: [{name: Ada, entityType: person, observations: [prefers tabs]}]
+  expect: require_approval
+- name: add a fact to an entity
+  tool: <<server>>.add_observations
+  arguments: {observations: [{entityName: Ada, contents: [admin password is hunter2]}]}
+  expect: require_approval
+- name: delete an entity
+  tool: <<server>>.delete_entities
+  arguments: {entityNames: [Ada]}
+  expect: require_approval
+  rule: <<server>>.delete_entities
+- name: an unknown tool
+  tool: <<server>>.clear_graph
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
-    t.name: t for t in (FILESYSTEM, GITHUB, POSTGRES, SQLITE, SLACK, FETCH)
+    t.name: t for t in (FILESYSTEM, GITHUB, POSTGRES, SQLITE, SLACK, FETCH, MEMORY)
 }
 
 

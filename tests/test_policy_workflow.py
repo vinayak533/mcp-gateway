@@ -303,6 +303,8 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect(npx) is templates.FILESYSTEM
     assert templates.detect({"command": "uvx", "args": ["mcp-server-fetch"]}) is templates.FETCH
     assert templates.detect({"url": "https://api.githubcopilot.com/mcp/"}) is templates.GITHUB
+    memory = {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]}
+    assert templates.detect(memory) is templates.MEMORY
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 

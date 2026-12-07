@@ -448,6 +448,7 @@ someone chose rather than the bare default.
 | `sqlite` | `mcp-server-sqlite`, `examples/sqlite_server.py` | one `SELECT` per call, schema listing; writes denied |
 | `slack` | `@modelcontextprotocol/server-slack` | reads run (rate-limited); posting, replying and reacting need approval |
 | `fetch` (`web`) | `mcp-server-fetch` | public `https://` host names only (no `http`, localhost, IP addresses or user info), rate-limited |
+| `memory` | [`@modelcontextprotocol/server-memory` 2.2.3](https://github.com/modelcontextprotocol/servers/blob/e849e7cd19678b358ec1cd0465a74e122b6443c1/src/memory/index.ts) | reading the graph runs; creating, adding and deleting need approval (a page can plant false "memories" later sessions trust) |
 
 Use them when setting up, or print one to paste into an existing policy:
 
