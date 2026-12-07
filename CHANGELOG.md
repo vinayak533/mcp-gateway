@@ -83,6 +83,11 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 - `pyjwt[crypto]` (2.15.1 or later) is a direct dependency; it was already
   installed as a dependency of `mcp`.
 
+### Security
+- Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which
+  `make audit-deps` flags for 30 advisories fixed in 4.3.0 (among them
+  CVE-2026-144334, CVE-2026-144338, CVE-2026-144381 and CVE-2026-144388).
+
 ### Documentation
 - The README's first screen says the problem in one sentence, keeps a slot
   for the demo recording, gives three checkable claims with links to what
