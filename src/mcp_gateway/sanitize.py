@@ -34,12 +34,15 @@ Two rules hold throughout:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import mcp_types
@@ -156,22 +159,127 @@ def find_injection(text: str) -> str | None:
     compatibility forms such as full-width letters folded (NFKC). More readings
     are searched: words joined like an identifier (``_``, ``-``, ``.`` between
     them, as in a property or tool name), the text backwards (what a
-    right-to-left override showed, once the override itself is removed), and
-    text spelled in invisible tag characters decoded to the ASCII it encodes
-    (a model may still read it, and a payload hidden that way is hostile).
+    right-to-left override showed, once the override itself is removed), text
+    spelled in invisible tag characters decoded to the ASCII it encodes (a model
+    may still read it, and a payload hidden that way is hostile), look-alike
+    letters from other alphabets folded to the ones they imitate (the Unicode
+    TR39 skeleton, accents dropped: ``confusables.py``), and runs of base64 or
+    hex decoded to the text they carry, :data:`MAX_DECODE_DEPTH` levels deep,
+    within :data:`MAX_DECODED_CHARS`.
     """
+    return _find(text, _Budget(), 0)
+
+
+MAX_DECODE_DEPTH = 2
+"""Encodings inside encodings are decoded this deep (base64 of base64 of text)."""
+MAX_DECODED_CHARS = 64 * 1024
+"""Decoded text searched per scan, across every run and depth; the rest is not decoded."""
+MAX_ENCODED_RUNS = 64
+"""Runs that look encoded tried per scan."""
+MAX_RUN_CHARS = 16 * 1024
+"""A longer run is decoded from its start only."""
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2}")
+_HEX_RUN = re.compile(r"(?:[0-9A-Fa-f]{2}){8,}")
+_PRINTABLE_SHARE = 0.9
+
+
+@dataclass
+class _Budget:
+    chars: int = MAX_DECODED_CHARS
+    runs: int = MAX_ENCODED_RUNS
+
+
+def _find(text: str, budget: _Budget, depth: int) -> str | None:
     readings = []
+    folded = None
     if not _PLAIN.fullmatch(text):
         tagged = _TAG_RUN.findall(text)
         if tagged:
             readings.append(" ".join("".join(chr(ord(c) - _TAG_BASE) for c in r) for r in tagged))
         text = _invisible().sub("", _CONTROL.sub(" ", _ANSI.sub("", text)))
         text = unicodedata.normalize("NFKC", text)
+        if not _PLAIN.fullmatch(text):
+            folded = _fold(text)
     for reading in (text, _JOINERS.sub(" ", text), text[::-1], *readings):
         match = _INJECTION.search(reading)
         if match:
             return match.group(0)
+    if folded is not None:
+        for reading in (folded, _JOINERS.sub(" ", folded), folded[::-1]):
+            match = _folded_injection().search(reading)
+            if match:
+                return f"{match.group(0)} (in look-alike letters)"
+    if depth < MAX_DECODE_DEPTH:
+        for decoded, kind in _decoded_runs(text, budget):
+            found = _find(decoded, budget, depth + 1)
+            if found:
+                return f"{found} (decoded from {kind})"
     return None
+
+
+def _fold(text: str) -> str:
+    """``text`` with look-alike letters replaced by the ones they imitate, accents dropped."""
+    from mcp_gateway.confusables import skeleton  # noqa: PLC0415 - loaded on first use
+
+    return "".join(c for c in skeleton(text.casefold()) if not unicodedata.combining(c))
+
+
+@functools.cache
+def _folded_injection() -> re.Pattern[str]:
+    """:data:`_INJECTION` with its letters folded the way :func:`_fold` folds text.
+
+    Folding changes a few ASCII letters too (``m`` reads as ``rn``), so the
+    pattern's literal letters go through the same skeleton. Escapes (``\\s``,
+    ``\\b``) are kept as they are.
+    """
+    from mcp_gateway.confusables import skeleton  # noqa: PLC0415
+
+    source, out, escaped = _INJECTION.pattern, [], False
+    for ch in source:
+        if escaped or not ch.isalpha():
+            out.append(ch)
+        else:
+            out.append(re.escape(skeleton(ch)))
+        escaped = ch == "\\" and not escaped
+    return re.compile("".join(out), re.IGNORECASE)
+
+
+def _decoded_runs(text: str, budget: _Budget) -> Iterator[tuple[str, str]]:
+    """Text carried by runs of hex or base64 in ``text``, within ``budget``."""
+    for kind, pattern in (("hex", _HEX_RUN), ("base64", _BASE64_RUN)):
+        for match in pattern.finditer(text):
+            if budget.chars <= 0 or budget.runs <= 0:
+                return
+            budget.runs -= 1
+            decoded = _as_text(_decode(kind, match.group(0)[:MAX_RUN_CHARS]))
+            if decoded:
+                decoded = decoded[: budget.chars]
+                budget.chars -= len(decoded)
+                yield decoded, kind
+
+
+def _decode(kind: str, run: str) -> bytes | None:
+    try:
+        if kind == "hex":
+            return bytes.fromhex(run[: len(run) // 2 * 2])
+        body = run.rstrip("=")
+        body = body[: len(body) // 4 * 4] if len(body) % 4 == 1 else body
+        altchars = b"-_" if any(c in "-_" for c in body) else None
+        return base64.b64decode(body + "=" * (-len(body) % 4), altchars=altchars, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+
+
+def _as_text(raw: bytes | None) -> str | None:
+    """``raw`` as text, if it is UTF-8 and nearly all printable: what a model could read."""
+    if not raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    readable = sum(1 for c in text if c.isprintable() or c in "\n\r\t")
+    return text if readable >= _PRINTABLE_SHARE * len(text) else None
 
 
 _JOINERS = re.compile(r"[_.\-]+")

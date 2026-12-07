@@ -1,3 +1,6 @@
 # Store and check out text files with LF on every OS, whatever core.autocrlf says.
 # ruff format --check fails on CRLF/mixed endings, and the Docker image and CI run on Linux.
 * text=auto eol=lf
+
+# Vendored data, byte for byte: its checksum is pinned (confusables.py).
+src/mcp_gateway/data/unicode/* -text
