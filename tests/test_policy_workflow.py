@@ -309,6 +309,8 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect(brave) is templates.BRAVE_SEARCH
     playwright = {"command": "npx", "args": ["@playwright/mcp@latest"]}
     assert templates.detect(playwright) is templates.PLAYWRIGHT
+    notion = {"command": "npx", "args": ["-y", "mcp-remote", "https://mcp.notion.com/mcp"]}
+    assert templates.detect(notion) is templates.NOTION
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 

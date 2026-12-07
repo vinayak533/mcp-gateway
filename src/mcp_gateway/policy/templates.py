@@ -945,6 +945,152 @@ PLAYWRIGHT = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# notion: Notion's hosted MCP server (mcp.notion.com)
+# --------------------------------------------------------------------------- #
+# The tool names are on the seven tools-* pages the source page links; they were
+# read on 2026-12-07, when the pages were last modified on 2026-11-11. The older
+# local server (makenotion/notion-mcp-server, API-* tools) is not this template.
+_NOTION_SOURCE = "https://developers.notion.com/guides/mcp/mcp-supported-tools"
+_NOTION_READS = (
+    "notion-search",
+    "notion-connector-search",
+    "notion-fetch",
+    "notion-list-private-pages",
+    "notion-list-shared-pages",
+    "notion-list-favorite-pages",
+    "notion-list-recent-pages",
+    "notion-list-page-backlinks",
+    "notion-query-meeting-notes",
+    "notion-get-self",
+    "notion-get-teams",
+    "notion-get-groups",
+    "notion-get-users",
+    "notion-get-tool-access",
+    "notion-get-async-task",
+    "notion-query-data-sources",
+    "notion-query-multiple-data-sources",
+    "notion-get-version-changes",
+    "notion-view-version",
+    "notion-get-comments",
+    "notion-get-suggested-edit",
+    "notion-download-attachment",
+    "notion-get-file-download-urls",
+    "notion-download-skill",
+    "notion-get-enabled-skills",
+    "notion-memory-search",
+    "notion-search-agents",
+    "notion-query-sessions",
+    "notion-search-sessions",
+    "notion-get-session-status",
+    "notion-wait-session",
+    "notion-list-session-events",
+    "notion-read-session-event",
+    "notion-calendar-list-calendars",
+    "notion-calendar-list-events",
+    "notion-calendar-list-coworkers-events",
+    "notion-calendar-list-calendar-resources",
+    "notion-calendar-list-contacts",
+)
+_NOTION_WRITES = (
+    ("notion-create-pages", "Creates pages."),
+    ("notion-update-page", "Changes a page's content or properties."),
+    ("notion-move-pages", "Moves pages."),
+    ("notion-duplicate-page", "Copies a page."),
+    ("notion-create-database", "Creates a database."),
+    ("notion-update-data-source", "Changes a database's fields and layout."),
+    ("notion-create-view", "Adds a database view."),
+    ("notion-update-view", "Changes a database view."),
+    ("notion-restore-version", "Puts a page or database back to an earlier version."),
+    ("notion-restore-pages", "Restores pages from the Trash."),
+    ("notion-create-comment", "Comments as you."),
+    ("notion-update-comment", "Changes your comments."),
+    ("notion-set-discussion-resolved", "Resolves or reopens a discussion."),
+    ("notion-set-comment-reaction", "Reacts as you."),
+    ("notion-create-suggested-edit", "Proposes an edit as you."),
+    ("notion-resolve-suggested-edit", "Applies or discards a proposed edit."),
+    ("notion-create-file-upload", "Uploads a file to Notion."),
+    ("notion-create-attachment", "Saves an attachment."),
+    ("notion-create-folder", "Creates a folder."),
+    ("notion-update-folder", "Changes a folder."),
+    ("notion-convert-page-to-skill", "Creates a Skill from a page."),
+    ("notion-upload-skill", "Imports a Skill."),
+    ("notion-update-enabled-skills", "Enables or disables Skills."),
+    ("notion-spawn-session", "Hands a task to a Custom Agent."),
+    ("notion-send-message-to-session", "Sends an agent session a message."),
+    ("notion-stop-session", "Stops an agent run."),
+    ("notion-calendar-create-events", "Creates calendar events and invites people."),
+    ("notion-calendar-update-events", "Changes a calendar event."),
+    ("notion-delete-pages", "Moves pages to the Trash."),
+    ("notion-delete-databases", "Moves a database and its entries to the Trash."),
+    ("notion-delete-comment", "Deletes a comment."),
+    ("notion-calendar-cancel-events", "Cancels an event for everyone invited."),
+)
+
+
+def _notion_rules() -> str:
+    out = [
+        "  # notion template: reading runs (rate-limited); creating, editing, moving,",
+        "  # deleting, commenting, calendar changes and agent sessions need a person's",
+        "  # yes. Notion's hosted server signs in with OAuth, which the gateway does",
+        "  # not do: run it through a stdio proxy such as mcp-remote.",
+    ]
+    for tool in _NOTION_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 120, per_seconds: 60}",
+        ]
+    for tool, reason in _NOTION_WRITES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            f"    reason: {reason}",
+        ]
+    out += [
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the notion template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+NOTION = Template(
+    name="notion",
+    title="Notion, read freely and approve changes",
+    description=(
+        "Notion's hosted MCP server (mcp.notion.com): reads run (rate-limited); every "
+        "change, comment, deletion, calendar edit and agent session needs approval."
+    ),
+    match=("mcp.notion.com",),
+    source=_NOTION_SOURCE,
+    rules=_sourced(_NOTION_SOURCE, "Notion's hosted MCP server docs (2026-11-11)", _notion_rules()),
+    # The rules check tool names only, so the samples leave arguments out rather
+    # than guess the hosted server's parameter names.
+    samples="""\
+- name: search the workspace
+  tool: <<server>>.notion-search
+  expect: allow
+- name: read a page
+  tool: <<server>>.notion-fetch
+  expect: allow
+- name: edit a page
+  tool: <<server>>.notion-update-page
+  expect: require_approval
+- name: move pages to the Trash
+  tool: <<server>>.notion-delete-pages
+  expect: require_approval
+  rule: <<server>>.notion-delete-pages
+- name: cancel a meeting for everyone
+  tool: <<server>>.notion-calendar-cancel-events
+  expect: require_approval
+- name: an unknown tool
+  tool: <<server>>.notion-delete-workspace
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -957,6 +1103,7 @@ TEMPLATES: dict[str, Template] = {
         MEMORY,
         BRAVE_SEARCH,
         PLAYWRIGHT,
+        NOTION,
     )
 }
 
