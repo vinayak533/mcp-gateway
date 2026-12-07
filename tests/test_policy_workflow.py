@@ -307,6 +307,8 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect(memory) is templates.MEMORY
     brave = {"command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"]}
     assert templates.detect(brave) is templates.BRAVE_SEARCH
+    playwright = {"command": "npx", "args": ["@playwright/mcp@latest"]}
+    assert templates.detect(playwright) is templates.PLAYWRIGHT
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 

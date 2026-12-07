@@ -738,6 +738,213 @@ BRAVE_SEARCH = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# playwright: microsoft/playwright-mcp (@playwright/mcp)
+# --------------------------------------------------------------------------- #
+_PLAYWRIGHT_SOURCE = (
+    "https://github.com/microsoft/playwright-mcp/blob/"
+    "1c3292069e5e04b6f206734eaa64464c6fc10cea/README.md"
+)
+_PW_LOOKS = (
+    # Read-only in the README.
+    "browser_snapshot",
+    "browser_take_screenshot",
+    "browser_console_messages",
+    "browser_find",
+    "browser_network_requests",
+    "browser_get_config",
+    "browser_route_list",
+    "browser_generate_locator",
+    "browser_pdf_save",
+    "browser_annotate",
+    "browser_highlight",
+    "browser_hide_highlight",
+    "browser_start_recording",
+    "browser_stop_recording",
+    "browser_start_tracing",
+    "browser_stop_tracing",
+    "browser_start_video",
+    "browser_stop_video",
+    "browser_video_chapter",
+    "browser_video_hide_actions",
+    "browser_video_show_actions",
+    # Not marked read-only, but they only look, wait, scroll or check.
+    "browser_hover",
+    "browser_wait_for",
+    "browser_resize",
+    "browser_emulate_media",
+    "browser_mouse_move_xy",
+    "browser_mouse_wheel",
+    "browser_navigate_back",
+    "browser_close",
+    "browser_verify_element_visible",
+    "browser_verify_list_visible",
+    "browser_verify_text_visible",
+    "browser_verify_value",
+)
+_PW_ACTS = (
+    "browser_click",
+    "browser_type",
+    "browser_fill_form",
+    "browser_select_option",
+    "browser_press_key",
+    "browser_drag",
+    "browser_handle_dialog",
+    "browser_mouse_click_xy",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_mouse_drag_xy",
+    "browser_network_state_set",
+    "browser_route",
+    "browser_unroute",
+    "browser_resume",
+)
+_PW_DENIED = (
+    ("browser_evaluate", "Runs any JavaScript in the page."),
+    ("browser_run_code_unsafe", "Runs any code in the server's process."),
+    ("browser_file_upload", "Sends local files to the page."),
+    ("browser_drop", "Drops local files onto the page."),
+    ("browser_cookie_get", "Reads session cookies."),
+    ("browser_cookie_list", "Reads session cookies."),
+    ("browser_localstorage_get", "Reads local storage, where sites keep tokens."),
+    ("browser_localstorage_list", "Reads local storage, where sites keep tokens."),
+    ("browser_sessionstorage_get", "Reads session storage, where sites keep tokens."),
+    ("browser_sessionstorage_list", "Reads session storage, where sites keep tokens."),
+    ("browser_storage_state", "Saves every cookie and token of the session."),
+)
+# A plain file name: no folder, so output stays in the server's output folder.
+_PLAIN_FILENAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"
+_PW_WITH_FILENAME = {
+    "browser_snapshot",
+    "browser_take_screenshot",
+    "browser_console_messages",
+    "browser_find",
+    "browser_network_requests",
+    "browser_pdf_save",
+    "browser_start_video",
+}
+
+
+def _playwright_rules() -> str:
+    out = [
+        "  # playwright template: looking at pages runs; clicking, typing and other",
+        "  # actions need a person's yes. Navigation is limited to public https://",
+        "  # host names (as in the fetch template): add your dev server's URL to the",
+        "  # pattern if the agent tests it. Running code, uploading local files and",
+        "  # reading cookies or storage are denied; so are the storage-changing tools.",
+        "  - tool: <<server>>.browser_navigate",
+        "    decision: allow",
+        "    rate_limit: {max_calls: 60, per_seconds: 60}",
+        "    arguments:",
+        "      url:",
+        "        required: true",
+        "        max_length: 2048",
+        f"        pattern: '{_PUBLIC_HTTPS}'",
+        "  - tool: <<server>>.browser_tabs",
+        "    decision: allow",
+        "    arguments:",
+        "      url:",
+        "        max_length: 2048",
+        f"        pattern: '{_PUBLIC_HTTPS}'",
+    ]
+    for tool in _PW_LOOKS:
+        out += [f"  - tool: <<server>>.{tool}", "    decision: allow"]
+        if tool in _PW_WITH_FILENAME:
+            out += [f"    arguments: {{filename: {{pattern: '{_PLAIN_FILENAME}'}}}}"]
+    out += [
+        "  - tool: <<server>>.browser_network_request",
+        "    decision: require_approval",
+        "    reason: Shows one request's headers and body, which can carry tokens.",
+    ]
+    for tool in _PW_ACTS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            "    reason: Acts on the page as you.",
+        ]
+    for tool, reason in _PW_DENIED:
+        out += [f"  - tool: <<server>>.{tool}", "    decision: deny", f"    reason: {reason}"]
+    out += [
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the playwright template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+PLAYWRIGHT = Template(
+    name="playwright",
+    title="Playwright browser, look freely and approve actions",
+    description=(
+        "@playwright/mcp: snapshots, screenshots and public https:// navigation run; clicks, "
+        "typing and forms need approval; code, uploads and cookie reads are denied."
+    ),
+    match=("playwright/mcp",),
+    aliases=("browser",),
+    source=_PLAYWRIGHT_SOURCE,
+    rules=_sourced(_PLAYWRIGHT_SOURCE, "@playwright/mcp 0.0.86", _playwright_rules()),
+    samples="""\
+- name: take a snapshot
+  tool: <<server>>.browser_snapshot
+  expect: allow
+- name: open a public page
+  tool: <<server>>.browser_navigate
+  arguments: {url: "https://playwright.dev/docs/intro"}
+  expect: allow
+- name: open localhost
+  tool: <<server>>.browser_navigate
+  arguments: {url: "http://localhost:3000/admin"}
+  expect: deny
+  check: arguments.url
+- name: open a local file
+  tool: <<server>>.browser_navigate
+  arguments: {url: "file:///etc/passwd"}
+  expect: deny
+- name: a new tab on the cloud metadata address
+  tool: <<server>>.browser_tabs
+  arguments: {action: new, url: "https://169.254.169.254/latest/meta-data/"}
+  expect: deny
+  check: arguments.url
+- name: list tabs
+  tool: <<server>>.browser_tabs
+  arguments: {action: list}
+  expect: allow
+- name: a screenshot saved outside the output folder
+  tool: <<server>>.browser_take_screenshot
+  arguments: {filename: ../../.bashrc}
+  expect: deny
+  check: arguments.filename
+- name: a screenshot with a plain file name
+  tool: <<server>>.browser_take_screenshot
+  arguments: {filename: page.png, fullPage: true}
+  expect: allow
+- name: click a button
+  tool: <<server>>.browser_click
+  arguments: {element: Buy now, target: e12}
+  expect: require_approval
+- name: type into a field
+  tool: <<server>>.browser_type
+  arguments: {element: Search, target: e3, text: hello, submit: true}
+  expect: require_approval
+- name: run JavaScript
+  tool: <<server>>.browser_evaluate
+  arguments: {function: "() => document.cookie"}
+  expect: deny
+  rule: <<server>>.browser_evaluate
+- name: read cookies
+  tool: <<server>>.browser_cookie_list
+  expect: deny
+- name: upload a local file
+  tool: <<server>>.browser_file_upload
+  arguments: {paths: [/home/me/.ssh/id_ed25519]}
+  expect: deny
+- name: an unknown tool
+  tool: <<server>>.browser_teleport
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -749,6 +956,7 @@ TEMPLATES: dict[str, Template] = {
         FETCH,
         MEMORY,
         BRAVE_SEARCH,
+        PLAYWRIGHT,
     )
 }
 
