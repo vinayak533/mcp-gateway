@@ -1,0 +1,104 @@
+name: Policy test action
+
+# Runs actions/policy-test, the composite action other repositories use to test
+# their policies, the way they would:
+#
+#   examples       the example policies' test files pass, on Linux, macOS and
+#                  Windows runners (the action's steps are Python for that reason)
+#   broken-policy  a policy with one verdict broken must fail the action with an
+#                  ::error annotation on that case's line, titled with its name.
+#                  The broken copy is made here, in the job; nothing broken is
+#                  kept in the repository.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - actions/**
+      - src/**
+      - config/**
+      - examples/**
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/policy-test-action.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-test-action-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  examples:
+    name: examples / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Policy tests of the example policies
+        uses: ./actions/policy-test
+        with:
+          files: |
+            examples/policy-tests/*.yaml
+
+  broken-policy:
+    name: a broken verdict fails, naming the case
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # sqlite.delete_note goes from deny to allow, so the example case
+      # "deleting a note is denied" must fail.
+      - name: Break one verdict in a copy of the example policy
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/broken"
+          python3 - "$RUNNER_TEMP/broken/policies.yaml" <<'EOF'
+          import pathlib, sys
+          text = pathlib.Path("config/policies.yaml").read_text(encoding="utf-8")
+          old = "  - tool: sqlite.delete_note\n    decision: deny\n"
+          assert text.count(old) == 1, "the example policy changed; update this job"
+          new = "  - tool: sqlite.delete_note\n    decision: allow\n"
+          pathlib.Path(sys.argv[1]).write_text(text.replace(old, new), encoding="utf-8")
+          EOF
+          # The copy sits next to config/ so its relative allowed_dirs mean the same.
+          cp "$RUNNER_TEMP/broken/policies.yaml" config/broken-policies.yaml
+
+      - name: Run the action on the broken policy (expected to fail)
+        id: broken
+        continue-on-error: true
+        uses: ./actions/policy-test
+        with:
+          files: examples/policy-tests/policies.test.yaml
+          policies: config/broken-policies.yaml
+          report: ${{ runner.temp }}/broken/report.txt
+
+      - name: Check it failed with an annotation naming the case
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          REPORT: ${{ runner.temp }}/broken/report.txt
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = failure || { echo "the action passed on a broken policy"; exit 1; }
+          file=examples/policy-tests/policies.test.yaml
+          line=$(grep -n -- '- name: deleting a note is denied$' "$file" | cut -d: -f1)
+          test -n "$line"
+          expected="::error file=${file},line=${line},title=policy test failed%3A deleting a note is denied::expected deny, got allow"
+          grep -F -- "$expected" "$REPORT" || {
+            echo "no annotation for the broken case; the report was:"
+            sed 's/^::/: :/' "$REPORT"
+            exit 1
+          }
+          test "$(grep -c '^::error' "$REPORT")" = 1
