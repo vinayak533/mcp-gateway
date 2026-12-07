@@ -17,6 +17,7 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,12 @@ import pytest
 import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jwt.algorithms import RSAAlgorithm
 
 from conftest import ROOT
+from mcp_gateway.audit import AuditLog, verify_chain
+from mcp_gateway.checkpoint import check_log, read_checkpoints, write_checkpoint
 from mcp_gateway.config import OidcSettings, load_policy_config
 from mcp_gateway.identity import AuthError, OidcVerifier
 from mcp_gateway.policy import PolicyConfig, PolicyEngine, RateLimiter
@@ -40,6 +44,7 @@ CORPUS = ROOT / "bypass-corpus"
 POLICY_CASES = ("sql.yaml", "paths.yaml", "arguments.yaml", "tools.yaml")
 TAINT = "taint.yaml"
 IDENTITY = "identity.yaml"
+AUDIT = "audit.yaml"
 _CHAR = re.compile(r"\{U\+([0-9A-Fa-f]{4,6})\}")
 _UNSET = object()
 
@@ -89,7 +94,7 @@ def all_cases(names: tuple[str, ...]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 def test_corpus_ids_are_unique_and_cases_complete() -> None:
     seen: set[str] = set()
-    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY):
+    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT):
         for case in load(name):
             assert case.id not in seen, f"duplicate id {case.id}"
             seen.add(case.id)
@@ -99,7 +104,7 @@ def test_corpus_ids_are_unique_and_cases_complete() -> None:
 
 def test_every_corpus_file_is_run() -> None:
     files = {p.name for p in CORPUS.glob("*.yaml")} - {"policy.yaml"}
-    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY}
+    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT}
 
 
 # --------------------------------------------------------------------------- #
@@ -338,3 +343,74 @@ async def test_identity_case(case: Case, identity: dict[str, Any]) -> None:
     assert decision.decision == case.expected, f"{case.id}: {decision}"
     if "check" in data:
         assert decision.check == data["check"], f"{case.id}: decided by {decision.check}"
+
+
+# --------------------------------------------------------------------------- #
+# Audit log tampering after signed checkpoints
+# --------------------------------------------------------------------------- #
+def _write_entries(log: Path, count: int, start: int = 0) -> None:
+    audit = AuditLog(log)
+    try:
+        for i in range(start, start + count):
+            audit.write("call", tool="t.x", n=i)
+    finally:
+        audit.close()
+
+
+def _tamper(  # noqa: PLR0912 - one branch per step the header comment lists
+    step: dict[str, Any], log: Path, folder: Path, attacker: Ed25519PrivateKey
+) -> None:
+    (action, value), *_ = step.items()
+    lines = log.read_bytes().splitlines(keepends=True)
+    if action == "append":
+        _write_entries(log, value, start=1000)
+    elif action == "cut_newest":
+        log.write_bytes(b"".join(lines[: len(lines) - value]))
+    elif action == "rewrite":
+        log.unlink()
+        _write_entries(log, value, start=500)
+    elif action == "edit_entry":
+        lines[value] = lines[value].replace(b'"tool":"t.x"', b'"tool":"t.y"')
+        log.write_bytes(b"".join(lines))
+    elif action == "drop_entry":
+        del lines[value]
+        log.write_bytes(b"".join(lines))
+    elif action == "fake_rotation":
+        made_up = "f" * 64
+        first = json.dumps({"prev": made_up, "event": "call", "history_dropped_through": made_up})
+        log.write_bytes(first.encode() + b"\n")
+        _write_entries(log, 3, start=700)
+    elif action in ("edit_checkpoint", "repoint", "resign"):
+        head = verify_chain(log).last_hash
+        for file in folder.glob("*.json"):
+            fields = json.loads(file.read_text(encoding="utf-8"))
+            if action == "edit_checkpoint":
+                fields.update(value)
+            elif action == "repoint":
+                fields["hash"] = head
+            else:
+                payload = {k: v for k, v in fields.items() if k != "signature"}
+                raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+                fields["signature"] = base64.b64encode(attacker.sign(raw)).decode()
+            file.write_text(json.dumps(fields), encoding="utf-8")
+    elif action == "delete_checkpoints":
+        for file in folder.glob("*.json"):
+            file.unlink()
+    elif action == "junk_checkpoint":
+        (folder / "junk.json").write_text(value, encoding="utf-8")
+    else:
+        raise AssertionError(f"unknown tamper step {step}")
+
+
+@pytest.mark.parametrize("case", all_cases((AUDIT,)))
+def test_audit_tampering(case: Case, tmp_path: Path) -> None:
+    log, folder = tmp_path / "logs" / "audit.jsonl", tmp_path / "checkpoints"
+    key = Ed25519PrivateKey.generate()
+    _write_entries(log, 4)
+    write_checkpoint(verify_chain(log), key, folder, log, datetime(2030, 1, 1, tzinfo=UTC))
+    _write_entries(log, 2, start=4)
+    write_checkpoint(verify_chain(log), key, folder, log, datetime(2030, 1, 2, tzinfo=UTC))
+    for step in case.data["tamper"]:
+        _tamper(step, log, folder, Ed25519PrivateKey.generate())
+    report = check_log(log, read_checkpoints(folder, key.public_key()))
+    assert ("intact" if report.ok else "detected") == case.expected, (case.id, report.problems)
