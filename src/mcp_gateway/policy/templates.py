@@ -37,6 +37,10 @@ class Template:
     samples: str
     """YAML list of policy-test cases with placeholders."""
     aliases: tuple[str, ...] = ()
+    source: str = ""
+    """Where the tool names come from: a link to the server's source or official docs,
+    pinned to the version or commit that was read. The rules' opening comment repeats
+    it, so the policy file a person gets says where its tool names came from."""
 
     def render_rules(self, server: str, project: Path) -> str:
         return _fill(self.rules, server, json.dumps(project.as_posix()))
@@ -559,6 +563,11 @@ FETCH = Template(
   tool: <<server>>.fetch
   arguments: {url: "file:///etc/passwd"}
   expect: deny
+- name: an unknown tool
+  tool: <<server>>.fetch_many
+  arguments: {urls: ["https://example.com/"]}
+  expect: deny
+  rule: <<server>>.*
 """,
 )
 
