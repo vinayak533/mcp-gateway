@@ -8,8 +8,12 @@ rejected and the previous policy stays in force; check with `mcp-gateway-guard -
 
 ## How a decision is made
 
-1. **Find the rule** for `<server>.<tool>`: an exact `tool:` match, else the
-   server's wildcard `<server>.*`. No rule: **deny** (`rule: default`).
+1. **Find the rule** for `<server>.<tool>`: the exact `tool:` rules, else the
+   server's wildcard `<server>.*` rules. No rule: **deny** (`rule: default`).
+   Among the rules of that pattern, the first whose `principals:` matches the
+   caller applies, in file order; if none does, **deny** (`rule: default`, check
+   `principals`). A narrower pattern never falls through to a broader one
+   ([below](#rules-for-some-callers-principals)).
 2. A rule with `decision: deny` denies.
 3. Every constraint on the rule must pass, in this order: `arguments`, `sql`,
    `paths`. The first failure **denies** and is reported.
@@ -53,6 +57,9 @@ servers:                 # optional: facts every rule for one server shares
 
 rules:
   - tool: server.tool    # or server.*
+    principals:          # optional: only these callers (HTTP with serve.auth.oidc)
+      users: [alice@example.com]
+      groups: [data-team]
     decision: allow      # allow | deny | require_approval
     reason: Shown in denials and approval prompts.
     arguments:           # optional, per argument name
@@ -88,8 +95,9 @@ rules:
       injection: strip   # flag | strip | block
 ```
 
-A `deny` rule cannot have constraints (they would never run). One rule per
-`tool:` value; one sql/path rule per argument.
+A `deny` rule cannot have constraints (they would never run). One sql/path
+rule per argument. Several rules may share a `tool:` value only when they differ
+in `principals:`; the one without `principals:` (if any) comes last.
 
 **SQL dialect.** Each server's SQL is parsed in one dialect. Pin it under
 `servers:` (`servers: {db: {sql_dialect: postgres}}`), or state it on one of the
@@ -97,6 +105,57 @@ server's `sql` rules and the server's other SQL rules share it. A policy whose
 SQL rules have **no** dialect, or two different ones for one server, does not
 load: guessing a dialect is how a parser reads a query differently from the
 database.
+
+## Rules for some callers (`principals`)
+
+With [`serve.auth.oidc`](configuration.md#serveauthoidc-one-principal-per-user)
+each HTTP request is made by a named user with groups, from their identity
+provider's token. A rule with `principals:` applies only to them:
+
+```yaml
+rules:
+  - tool: db.query
+    principals: {groups: [data-team]}
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], dialect: postgres}
+  - tool: db.query
+    principals: {users: [bob@example.com]}
+    decision: require_approval
+  - tool: db.*
+    decision: allow      # every other db tool, for everyone
+```
+
+- A rule matches a caller whose id is in `users` or who is in any of `groups`.
+  Names are exact and case-sensitive; patterns (`*`, `?`, `[`) are refused, so a
+  group name never matches more than it says.
+- Rules sharing a `tool:` value are tried in file order. A rule without
+  `principals:` matches everyone, so it must come last; two rules with the same
+  `principals:` do not load.
+- **No fall-through.** Above, `carol@example.com` (group `sales`) calling
+  `db.query` is denied: rules for `db.query` exist and none is hers, and the
+  `db.*` rule is not consulted. Otherwise a rule meant to give one group a tool
+  would hand it to everyone else through the wildcard.
+- Over stdio the caller is `stdio`, with a static `auth_token` it is `token`;
+  neither has groups. A `principals:` rule applies to them only if it names that
+  id in `users`.
+- `search_tools` hides from each caller the tools no rule could allow them.
+- Each rule has its own `rate_limit` budget: the data team's calls never use up
+  the catch-all rule's.
+- Labels belong to the caller: with OIDC each user carries their own
+  ([below](#information-flow-labels)).
+
+```text
+$ mcp-gateway-guard policy explain db.query sql="SELECT 1" --user carol@example.com --group sales
+caller     carol@example.com (groups: sales)
+tool       db.query
+arguments  {"sql": "SELECT 1"}
+rule       2 rule(s) for 'db.query', but none applies to carol@example.com (groups: sales) (rules never fall through to a broader pattern), so the default applies
+checks
+  (none: no rule matched)
+verdict    DENY
+decided by rule 'default', check principals
+reason     no policy rule for 'db.query' applies to carol@example.com (groups: sales) (default deny)
+```
 
 ## What the SQL rule rejects
 
@@ -464,6 +523,12 @@ tests:
     repeat: 31                    # make the call 31 times; check the last verdict
     expect: deny
     check: rate_limit
+  - name: only the data team queries
+    tool: db.query
+    arguments: {sql: SELECT 1}
+    principal: {user: carol@example.com, groups: [sales]}   # default: stdio
+    expect: deny
+    check: principals
 ```
 
 Every case starts with a fresh rate limiter, so cases never affect each other.
@@ -489,8 +554,10 @@ reason     DELETE statements are not allowed (allowed: select)
 ```
 
 Arguments are one JSON object or `key=value` pairs (`limit=5` is a number,
-`path=a b.txt` a string). The explanation comes from the same code that
-decides real calls, so it cannot disagree with the gateway.
+`path=a b.txt` a string). `--user ID` and `--group NAME` (repeatable) explain the
+call as that OIDC caller; without them the caller is `stdio`. The explanation
+comes from the same code that decides real calls, so it cannot disagree with
+the gateway.
 
 ### `policy suggest`
 

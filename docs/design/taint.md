@@ -142,14 +142,21 @@ Labels are kept per **label scope**:
 | transport | scope | why |
 | --- | --- | --- |
 | stdio | the gateway process | One stdio process serves exactly one client. The scope ends when the client disconnects and the process exits. |
-| Streamable HTTP | the authenticated principal: today, every holder of the bearer token is one principal, so one scope for the whole gateway | Not the `mcp-session-id`. On legacy (2025) connections the client can drop its session and open a new one at any time (`initialize` without the header), which would shed every label; on protocol 2026-07-28 there is no session id at all (the SDK routes those requests statelessly). Task 2.3 (identity) narrows the scope to each user. |
+| Streamable HTTP, `serve.auth.oidc` | the user (`user:<id>`, the token's `user_claim`) | Each person carries their own labels, across all their sessions and clients (task 2.3). |
+| Streamable HTTP, `serve.auth_token` | the token (`http`): every holder is one principal, so one scope for the whole gateway | |
 
-Rate limits with `scope: session` keep using today's session key; labels and
-rate limits answer different questions.
+Not the `mcp-session-id`, in either HTTP mode. On legacy (2025) connections the
+client can drop its session and open a new one at any time (`initialize`
+without the header), which would shed every label; on protocol 2026-07-28 there
+is no session id at all (the SDK routes those requests statelessly).
+
+Rate limits with `scope: session` keep using the session key (with OIDC,
+`user:<id>|http:<session>`); labels and rate limits answer different questions.
 
 Two stdio clients (Claude Code and Claude Desktop) run two gateway processes, so
-they never share labels. Two HTTP clients with the same token share one scope
-until 2.3; that over-blocks, which is the safe direction.
+they never share labels. Two HTTP clients of the same OIDC user share that
+user's scope; two clients with the same static token share one scope. That
+over-blocks, which is the safe direction.
 
 ## When a label is added
 
@@ -367,7 +374,7 @@ the audit redactor like any argument.
 | Computing a call's source labels raises | The call is denied (`internal_error`) before it is forwarded. |
 | A source cannot decide (odd argument type, unresolvable path, unparseable SQL) | The label is added (if the call runs). |
 | The store lookup in `evaluate()` raises | Deny (`internal-error` rule), as for any exception in evaluation. |
-| The store is full | Held labels are **never evicted** (eviction would lift a block). A source call from a scope the store does not know yet is denied before forwarding. With scopes = stdio process or HTTP principal, the limit (10,000 scopes) is not reached in practice; it bounds memory after 2.3. |
+| The store is full | Held labels are **never evicted** (eviction would lift a block). A source call from a scope the store does not know yet is denied before forwarding. With OIDC a scope is a user, so the limit (10,000 scopes) is 10,000 distinct users who read a labelled source in one gateway run; the 10,001st is denied that read until the gateway restarts or labels expire. |
 | The source call fails without reaching the server | No label (table above). |
 | The source call fails after the server answered | Label (table above). |
 | The `forward` audit entry cannot be written | Denied, not forwarded, no label (unchanged). |
@@ -394,7 +401,9 @@ What [limitations.md](../limitations.md) will say after this change, in place of
   tool is blocked, even for data unrelated to the secret, and an unmarked tool
   can carry an encoded copy. The gateway does not inspect outbound arguments for
   the secret's value (an encoding defeats that, so it is not a decision signal).
-- **Over HTTP, everyone with the bearer token is one scope** until task 2.3.
+- **With a static `auth_token`, everyone who holds it is one scope.** With
+  `serve.auth.oidc` each user is a scope; a user's labels follow them across
+  sessions, but a person with two accounts has two scopes.
 - **What the agent can do outside the gateway is unchanged**: its own shell,
   web fetch or other MCP servers.
 - **`search_tools` does not reflect labels**: a blocked tool still shows in
@@ -492,9 +501,9 @@ My recommendation is first in each.
    may only call tools whose rule lists it in a new `allowed_after`. (b) is
    default deny for flows but makes every policy with labels longer. I recommend
    (a) now and (b) as a follow-up if users ask.
-2. **HTTP scope.** (a) the principal (one scope per token today, per user after
-   2.3), as above; or (b) the `mcp-session-id`, which blocks less but can be shed
-   by reconnecting.
+2. **HTTP scope.** (a) the principal (one scope per static token, per user with
+   OIDC since 2.3), as above; or (b) the `mcp-session-id`, which blocks less but
+   can be shed by reconnecting.
 3. **Tool errors add labels.** (a) yes (any downstream text that reaches the
    agent); or (b) only `ok` results, as the roadmap's "succeeds" reads literally.
 4. **Dropping `labels: [external]` on rules** and the empty `external: {}` label
@@ -538,7 +547,7 @@ can match a folder on the way to the file (`names: [secrets]` covers
 - **Over-blocking leads to labels being switched off.** One shared HTTP scope,
   and labels that last the whole run, can block legitimate work. Mitigations:
   clear messages naming the read, `expires_after_seconds`, `explain` / `test`
-  support, and 2.3's per-user scopes.
+  support, and per-user scopes with `serve.auth.oidc` (2.3).
 - **A false sense of safety.** Authors will forget a sink or a source. The load
   check catches unused labels, the docs list the gap, and question 1 offers the
   strict alternative.

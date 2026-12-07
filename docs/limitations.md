@@ -66,8 +66,10 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   - *A label says the session saw a secret, not where it went.* Every marked tool
     is blocked, even for data unrelated to the secret, and outbound arguments are
     not searched for the secret's value (an encoding defeats that).
-  - *Over HTTP, everyone with the bearer token is one label scope*, so one
-    client's read blocks the others.
+  - *With a static `auth_token`, everyone who holds it is one label scope*, so
+    one client's read blocks the others. With `serve.auth.oidc` each user is a
+    scope, and at most 10,000 users can read labelled sources in one gateway run
+    (the next one is denied that read; labels are never dropped to make room).
   - *`search_tools` does not reflect labels*: a blocked tool is still listed, and
     the call is denied.
   - A tool with no labelled reads, or a sink nobody marked, can still be used by
@@ -82,8 +84,20 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   you noted earlier and kept somewhere else (`verify --expect HASH`); entries
   after the last noted hash can still be cut off unseen. Ship the log off the
   machine if that matters.
-- **No multi-user model.** One stdio process serves one client; over HTTP every
-  holder of the bearer token is the same principal.
+- **Identity only over HTTP, and only as good as the identity provider.** With
+  `serve.auth.oidc` each user is a principal that rules (`principals:`), rate
+  limits, labels, approvals and the audit log see; with a static `auth_token`
+  every holder is one principal, `token`; over stdio the caller is `stdio`.
+  What remains:
+  - *Revocation waits for `exp`.* There is no token introspection: a user removed
+    at the provider keeps access until their token expires (use short-lived
+    tokens), and a key removed from the JWKS keeps working until the next fetch
+    (`jwks_cache_seconds`).
+  - *Groups are what the token says.* The gateway does not look them up anywhere
+    else; whoever controls the provider's group claims controls the rules.
+  - *JWT only*: no opaque tokens, mTLS or SAML; asymmetric signatures only.
+  - *Resources and prompts are per server, not per user*: everyone who passes
+    authentication gets the same `servers:` rules.
 - **Tool-definition pinning lasts for one gateway run.** A server that serves a
   poisoned definition from the very first connection is pinned in that state;
   pinning catches *changes*, not a bad first impression. Review new servers.

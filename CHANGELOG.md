@@ -9,6 +9,24 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Multi-user identity over HTTP. `serve.auth.oidc` verifies each request's
+  OIDC / JWT bearer token against the identity provider's JWKS (configured, not
+  discovered; asymmetric algorithms only; `alg: none` and `HS*` refused; exact
+  issuer; audience; expiry with `leeway_seconds`; `required_claims`; keys cached
+  for `jwks_cache_seconds`, an unknown key id refetches at most once per
+  `jwks_refresh_min_seconds`). A token that fails any check gets 401, never an
+  anonymous caller. The token's user and groups become the principal: rules
+  take `principals: {users, groups}` (several rules may share a `tool:` pattern;
+  the first matching applies; no fall-through to a broader pattern, so no match
+  is a deny with check `principals`); every audit entry written for a request
+  carries `principal` and `groups`; approval prompts say who asks; rate limits
+  are per user and per rule; information-flow labels are per user
+  (`user:<id>`) instead of one scope for the whole gateway. `policy explain`
+  takes `--user` and `--group`; `policy test` cases take `principal:`. A static
+  `auth_token` still works as before (one principal, `token`). New
+  `bypass-corpus/identity.yaml`. See `docs/configuration.md`,
+  `docs/policies.md#rules-for-some-callers-principals` and
+  `docs/design/identity.md`.
 - HTTP: a read deadline for requests, which uvicorn lacks. A client must send a
   whole request (headers and body) within `serve.read_timeout_seconds` (10 s)
   of opening the connection or starting the request; slower clients
@@ -32,6 +50,10 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   is not installed). It runs against the example SQLite server with a
   throwaway configuration in a temporary folder, and `tests/test_demo.py`
   replays its commands without VHS. See `docs/demo/README.md`.
+
+### Changed
+- `pyjwt[crypto]` (2.15.1 or later) is a direct dependency; it was already
+  installed as a dependency of `mcp`.
 
 ### Documentation
 - The README's first screen says the problem in one sentence, keeps a slot

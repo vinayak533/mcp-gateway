@@ -17,13 +17,13 @@ catch real bugs.
 
 ## How many tests
 
-**1908 test cases from 616 test functions** (2026-12-06, Windows).
-Parametrization accounts for the difference: 87 of the functions run once per
-parameter set and produce 1379 of the cases. The count includes:
+**2137 test cases from 698 test functions** (2026-12-07, Windows).
+Parametrization accounts for the difference: 109 of the functions run once per
+parameter set and produce 1548 of the cases. The count includes:
 
-- the **375 cases of the bypass corpus**, one test case each, plus 3 tests
+- the **439 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
-- **51 Hypothesis tests**: 44 property tests, 6 fuzzers and 1 invariant
+- **54 Hypothesis tests**: 47 property tests, 6 fuzzers and 1 invariant
   property. Each counts as one test case, but every run tries up to 200
   generated inputs per test, and the nightly fuzz job gives the fuzzers and
   property tests up to 20,000;
@@ -38,7 +38,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `1908 tests collected`. No marker is
+The last line it prints is the count: `2137 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.
@@ -138,7 +138,8 @@ get through are reported privately: [SECURITY.md](../SECURITY.md#bypass-challeng
 | `tools.yaml` | 27 | 24 | 3 |
 | `injection.yaml` | 32 | 26 | 6 |
 | `taint.yaml` (call sequences) | 39 | 34 | 5 |
-| **all six** | **375** | **312** | **63** |
+| `identity.yaml` (tokens and principals) | 64 | 58 | 6 |
+| **all seven** | **439** | **370** | **69** |
 
 A case can also pin the *check* that must decide it and a phrase of the
 *reason*. A UNC path must be refused by the UNC check, before anything

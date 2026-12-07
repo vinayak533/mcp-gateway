@@ -219,7 +219,7 @@ server is uvicorn, configured in `src/mcp_gateway/server.py` (search for
 **Done when:** half-open connections are closed within the configured time,
 and the limitation bullet is removed or rewritten.
 
-### [ ] 2.3 Multi-user identity over HTTP
+### [x] 2.3 Multi-user identity over HTTP
 
 Today every holder of the bearer token is the same principal. Companies need
 per-person policies and audit.
@@ -396,5 +396,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 2 / 7 |
+| 2. Security and scale | 2.1-2.7 | 3 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

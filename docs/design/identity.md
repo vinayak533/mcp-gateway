@@ -1,6 +1,7 @@
 # Design: multi-user identity over HTTP (OIDC / JWT)
 
-Status: **proposed** (roadmap task 2.3, step 1).
+Status: **implemented** (roadmap task 2.3). Written before the code; where the
+code differs, [Implementation notes](#implementation-notes) says so.
 
 ## The problem
 
@@ -187,3 +188,43 @@ appear by name in the audit log.
   network the gateway cannot check. Not offered.
 - **Fall-through to the wildcard rule** when no per-principal rule matches.
   Refused: it turns a restriction into a grant (see above).
+
+## Implementation notes
+
+Where the code (`identity.py`, `principal.py`, `policy/models.py`,
+`policy/engine.py`, `server.py`) goes further than the design above:
+
+- **Required claims must be truthy.** PyJWT's `require` only checks that a
+  claim is present; a token with `email_verified: false` has the claim. A
+  required claim that is `null`, `false`, `""`, `[]` or `{}` is refused.
+- **`exp`, `nbf` and `iat` must be numbers.** PyJWT converts a string such as
+  `"9999999999"` with `int()`; the gateway refuses a time claim that is not a
+  JSON number (and `true`, which Python counts as one).
+- **The issuer compare is exact.** PyJWT 2.10.0 matched issuers as substrings
+  ([CVE-2024-53861, GHSA-75c5-xw7c-p5pm](https://github.com/jpadilla/pyjwt/security/advisories/GHSA-75c5-xw7c-p5pm),
+  fixed in 2.10.1); the gateway requires PyJWT 2.15.1 or later and the bypass
+  corpus has a case for it (`bypass-corpus/identity.yaml`).
+- **A JWK without `alg` gets its key type's default** (PyJWT: RSA is RS256, EC
+  follows its curve, OKP is EdDSA), so a PS256 token cannot use an RSA key the
+  JWKS did not mark PS256.
+- **Two keys with the same `kid`: both are dropped.** Picking one would let
+  the order of the JWKS decide which key verifies.
+- **Short keys are refused** (`enforce_minimum_key_length`: RSA below 2048 bits).
+- **A failed refetch keeps a cache that is still fresh**; only a cache past
+  `jwks_cache_seconds` and a provider that cannot be reached give
+  "keys could not be fetched".
+- **`WWW-Authenticate`** carries `error="invalid_token"` only when a token was
+  sent; a request with no credentials gets a bare `Bearer` challenge
+  ([RFC 6750 section 3.1](https://www.rfc-editor.org/rfc/rfc6750#section-3.1)).
+- **The session key quotes the user id**: `user:<percent-encoded id>|http:<session>`,
+  so an id containing `|` cannot spell another user's key.
+- **Rate limits are counted per rule.** A rule with `principals:` has its own
+  bucket, separate from the catch-all rule for the same tool, so the data team's
+  calls never use up everyone else's budget (and the other way round).
+- **Label sources read by several rules for one tool** must agree on the folder
+  that relative paths are read from (or set `relative_to`), and on the SQL
+  argument; otherwise the label could be decided against a folder one of the
+  rules never uses. The policy does not load until they agree.
+- **A request that reaches a tool without a principal** (a wiring bug: the MCP
+  app served without the middleware) is an internal error: audited, nothing
+  forwarded. Resources and prompts refuse it the same way.

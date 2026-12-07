@@ -252,7 +252,8 @@ What happens to every tool result before the agent sees it. A policy rule's
 | --- | --- | --- |
 | `transport` | `stdio` | or `streamable_http` |
 | `host` / `port` | `127.0.0.1` / `8080` | HTTP bind address (endpoint `/mcp`) |
-| `auth_token` | none | **required** for HTTP, 16+ characters; clients send `Authorization: Bearer <token>` |
+| `auth_token` | none | one shared secret, 16+ characters; clients send `Authorization: Bearer <token>`. HTTP needs this or `auth.oidc`, not both |
+| `auth.oidc` | none | per-user identity from OIDC / JWT bearer tokens; see below |
 | `allow_remote` | `false` | required to bind a non-loopback address |
 | `read_timeout_seconds` | `10` | a client must send a whole request, headers and body, within this long of opening the connection or starting the request; otherwise the connection is closed. Data that trickles in does not extend it (slow-loris protection). 0 < value <= 300 |
 | `keep_alive_seconds` | `5` | an idle connection between requests is closed after this long (uvicorn's `timeout_keep_alive`) |
@@ -265,6 +266,43 @@ protocol is uvicorn's h11 protocol with a read deadline (`http_limits.py`). A
 request whose body was still arriving when the deadline passed sees a
 disconnect. The approval page (`approval.web`) is loopback-only and keeps
 uvicorn's defaults.
+
+#### `serve.auth.oidc`: one principal per user
+
+With `auth_token`, everyone who holds the token is one caller, `token`. With
+`auth.oidc`, each request carries a JWT from your identity provider and the
+gateway verifies it against the provider's published keys; the token's user and
+groups become the caller that policy rules, rate limits, labels, approvals and
+the audit log see. The gateway holds no secret of its own.
+
+```yaml
+serve:
+  transport: streamable_http
+  auth:
+    oidc:
+      issuer: https://login.example.com/          # the `iss` claim, compared exactly
+      audience: mcp-gateway                       # must be in the `aud` claim
+      jwks_url: https://login.example.com/.well-known/jwks.json
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `issuer` | required | exact value of the `iss` claim |
+| `audience` | required | must appear in the `aud` claim |
+| `jwks_url` | required | where the signing keys are fetched; `https://` (plain `http://` only to a loopback host); no credentials in the URL. Not discovered from the issuer |
+| `algorithms` | `[RS256, ES256, EdDSA]` | asymmetric algorithms only (`RS*`, `PS*`, `ES*`, `EdDSA`); `none` and `HS*` are refused at load |
+| `leeway_seconds` | `60` | clock skew allowed on `exp`, `nbf`, `iat` (0 to 300) |
+| `user_claim` | `sub` | the claim that names the user |
+| `groups_claim` | `groups` | a list of group names; optional in the token |
+| `required_claims` | `[]` | claims that must be present and not false or empty, in addition to `exp`, `iat`, `iss`, `aud` and `user_claim` |
+| `jwks_cache_seconds` | `300` | how long fetched keys are trusted |
+| `jwks_refresh_min_seconds` | `30` | a token with an unknown key id refetches the keys at most this often |
+
+A token that fails any check gets 401 with `WWW-Authenticate: Bearer`; there is
+no anonymous caller. `/metrics` (when `require_auth` is on) takes the same
+tokens. Rules choose callers with `principals:`
+([policies.md](policies.md#rules-for-some-callers-principals)); the checks are
+listed in [design/identity.md](design/identity.md).
 
 ## Example configs
 
@@ -285,7 +323,7 @@ telemetry:
     metric_interval_seconds: 30
   prometheus:                  # GET /metrics, Streamable HTTP mode only
     enabled: true
-    require_auth: true         # scrapes send serve.auth_token as a bearer token
+    require_auth: true         # scrapes send serve.auth_token (or an OIDC token) as a bearer token
 ```
 
 `MCP_GATEWAY_LOG_FORMAT` (`text` or `json`, also `--log-format`) sets the

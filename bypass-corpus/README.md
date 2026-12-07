@@ -13,12 +13,15 @@ its own test, so a failure names the payload.
 | `tools.yaml` | rule matching (case, whitespace, look-alikes, a wildcard used as a name) | `PolicyEngine.evaluate` |
 | `injection.yaml` | prompt injection in results and descriptions, plain and disguised | `process_result`, `tool_injection` |
 | `taint.yaml` | information-flow labels: a secret read, then sent out through other tools; spellings of the secret's name; inputs the matcher cannot decide (each must add the label); hot reload mid-session; two sessions | `PolicyEngine.evaluate` over a `LabelStore`, step by step |
+| `identity.yaml` | OIDC tokens (`alg: none`, algorithm confusion with the public key as an HMAC secret, embedded and remote keys, `kid` tricks, expiry and time claims of the wrong type, issuer and audience look-alikes, malformed user and group claims) and `principals:` rules (group and user look-alikes, case, a user named like a group, stdio and static-token callers) | `OidcVerifier.verify` with a JWKS of keys made by the runner; `PolicyEngine.evaluate` with a principal |
 
 All policy cases run against `policy.yaml`. The runner copies it into a fresh
 sandbox containing `allowed/` (with `notes.txt` and `sub/a.txt`), `allowed-evil/`
 and `secret/`.
 `taint.yaml` carries its own policies (a `base` one and a `reloaded` one) at
 the top of the file; its header comment says what its sandbox holds.
+`identity.yaml` carries its own `oidc` settings and policy; its header comment
+says how a `token:` case is built and signed.
 
 Every file also holds cases that **must stay allowed**. A firewall that refuses
 everything passes the attack cases, and these allow cases catch that.
