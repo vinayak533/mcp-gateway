@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from mcp_gateway import __version__
+from mcp_gateway.principal import CURRENT
 
 log = logging.getLogger(__name__)
 
@@ -594,6 +595,10 @@ class AuditLog:
             "event": event,
             "gateway_version": __version__,
         }
+        principal = CURRENT.get()
+        if principal is not None and "principal" not in fields:
+            # Written while handling a request: say who sent it (principal.py).
+            fields = {**principal.audit_fields(), **fields}
         for key, value in fields.items():
             if value is None:
                 continue

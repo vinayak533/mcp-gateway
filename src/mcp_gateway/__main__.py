@@ -290,6 +290,18 @@ def _policy_parser(commands: Any) -> None:
         metavar="NAME",
         help="assume the session holds this label (repeat for more)",
     )
+    explain.add_argument(
+        "--user",
+        metavar="ID",
+        help="call as this user (as the identity provider names them); default: stdio",
+    )
+    explain.add_argument(
+        "--group",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="the user is in this group (repeat for more; needs --user)",
+    )
     _config_options(explain, sub=True)
 
     suggest = sub.add_parser(
@@ -715,6 +727,7 @@ def _policy_test(args: argparse.Namespace) -> int:
 
 def _policy_explain(args: argparse.Namespace) -> int:
     from mcp_gateway.policy import PolicyEngine, testing  # noqa: PLC0415
+    from mcp_gateway.principal import STDIO, Principal  # noqa: PLC0415
 
     try:
         arguments = testing.parse_arguments(args.args)
@@ -729,12 +742,16 @@ def _policy_explain(args: argparse.Namespace) -> int:
             f"policy ({', '.join(sorted(policy.labels)) or 'it defines none'})\n"
         )
         return EXIT_CONFIG
+    if args.group and not args.user:
+        sys.stderr.write("mcp-gateway-guard policy explain: --group needs --user\n")
+        return EXIT_CONFIG
+    caller = Principal(args.user, frozenset(args.group), "oidc") if args.user is not None else STDIO
     engine = PolicyEngine(policy)
     engine.labels.assume(args.session, args.label)
-    explanation = engine.explain(args.tool, arguments, session=args.session)
+    explanation = engine.explain(args.tool, arguments, session=args.session, principal=caller)
     adds = testing.call_labels(policy, args.tool, arguments, explanation.decision)
     testing.render_explanation(
-        explanation, arguments, sys.stdout, source=source, mode=mode, adds=adds
+        explanation, arguments, sys.stdout, source=source, mode=mode, adds=adds, caller=caller
     )
     return EXIT_OK
 

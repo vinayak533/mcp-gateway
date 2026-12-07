@@ -80,7 +80,9 @@ async function refresh() {
   status.textContent = data.pending.length ? "" : "No calls are waiting for approval.";
   for (const p of data.pending) {
     const card = el("div", undefined, "card");
-    card.append(el("h3", p.tool), el("p", "Rule: " + p.rule + " (" + p.reason + ")", "muted"));
+    card.append(el("h3", p.tool));
+    if (p.requester) card.append(el("p", p.requester + " wants to run this call"));
+    card.append(el("p", "Rule: " + p.rule + " (" + p.reason + ")", "muted"));
     if (p.history) card.append(el("p", "Session history: " + p.history));
     card.append(el("p", "Expires in " + Math.max(0, Math.round(p.expires_in)) + "s", "muted"),
                 el("pre", p.arguments));
@@ -263,6 +265,7 @@ class WebApprover:
                     "rule": w.request.rule,
                     "reason": w.request.reason,
                     "history": w.request.history,
+                    "requester": w.request.requester,
                     "arguments": w.request.arguments_text(),
                     "expires_in": w.deadline - now,
                 }

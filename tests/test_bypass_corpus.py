@@ -7,10 +7,15 @@ a bypass is found or suspected (see bypass-corpus/README.md).
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import os
 import re
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,17 +23,23 @@ from typing import Any
 import mcp_types
 import pytest
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 
 from conftest import ROOT
-from mcp_gateway.config import load_policy_config
-from mcp_gateway.policy import PolicyEngine, RateLimiter
+from mcp_gateway.config import OidcSettings, load_policy_config
+from mcp_gateway.identity import AuthError, OidcVerifier
+from mcp_gateway.policy import PolicyConfig, PolicyEngine, RateLimiter
 from mcp_gateway.policy.labels import ANSWERED, LabelStore, expiries, source_hits
+from mcp_gateway.principal import Principal
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
 from mcp_gateway.sanitize import clean_tool, tool_injection
 
 CORPUS = ROOT / "bypass-corpus"
 POLICY_CASES = ("sql.yaml", "paths.yaml", "arguments.yaml", "tools.yaml")
 TAINT = "taint.yaml"
+IDENTITY = "identity.yaml"
 _CHAR = re.compile(r"\{U\+([0-9A-Fa-f]{4,6})\}")
 _UNSET = object()
 
@@ -78,7 +89,7 @@ def all_cases(names: tuple[str, ...]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 def test_corpus_ids_are_unique_and_cases_complete() -> None:
     seen: set[str] = set()
-    for name in (*POLICY_CASES, "injection.yaml", TAINT):
+    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY):
         for case in load(name):
             assert case.id not in seen, f"duplicate id {case.id}"
             seen.add(case.id)
@@ -88,7 +99,7 @@ def test_corpus_ids_are_unique_and_cases_complete() -> None:
 
 def test_every_corpus_file_is_run() -> None:
     files = {p.name for p in CORPUS.glob("*.yaml")} - {"policy.yaml"}
-    assert files == {*POLICY_CASES, "injection.yaml", TAINT}
+    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY}
 
 
 # --------------------------------------------------------------------------- #
@@ -220,3 +231,110 @@ def test_taint_sequence(case: Case, taint_sandbox: dict[str, Any]) -> None:
 def test_corpus_policy_loads_like_any_policy(tmp_path: Path) -> None:
     shutil.copy(CORPUS / "policy.yaml", tmp_path / "policy.yaml")
     assert load_policy_config(tmp_path / "policy.yaml").rules
+
+
+# --------------------------------------------------------------------------- #
+# Identity: crafted tokens, and callers that look like someone else
+# --------------------------------------------------------------------------- #
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+@pytest.fixture(scope="module")
+def identity() -> dict[str, Any]:
+    data = yaml.safe_load((CORPUS / IDENTITY).read_text(encoding="utf-8"))
+    key = rsa.generate_private_key(65537, 2048)
+    jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk.update({"kid": "k1", "alg": "RS256", "use": "sig"})
+    return {
+        "oidc": OidcSettings.model_validate(data["oidc"]),
+        "policy": PolicyConfig.model_validate(data["policy"]),
+        "key": key,
+        "jwk": jwk,
+        "attacker": rsa.generate_private_key(65537, 2048),
+    }
+
+
+def build_token(spec: dict[str, Any], ident: dict[str, Any]) -> str:
+    """A token as identity.yaml's header comment describes: built, then signed."""
+    now = int(time.time())
+    claims: dict[str, Any] = {
+        "iss": ident["oidc"].issuer,
+        "aud": ident["oidc"].audience,
+        "sub": "alice@example.com",
+        "groups": ["data-team"],
+        "iat": now,
+        "exp": now + 300,
+    }
+    for name, value in (spec.get("claims") or {}).items():
+        if name in ("exp_in", "nbf_in", "iat_in"):
+            claims[name.removesuffix("_in")] = now + value
+        elif value is None:
+            claims.pop(name, None)
+        else:
+            claims[name] = value
+    header: dict[str, Any] = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+    attacker_jwk = RSAAlgorithm.to_jwk(ident["attacker"].public_key(), as_dict=True)
+    for name, value in (spec.get("header") or {}).items():
+        if value is None:
+            header.pop(name, None)
+        else:
+            header[name] = attacker_jwk if (name, value) == ("jwk", "attacker") else value
+    sign = spec.get("sign", "key")
+    if isinstance(sign, dict):
+        header["alg"] = sign["as"]
+    head = _b64(json.dumps(header).encode())
+    body = _b64(json.dumps(claims).encode())
+    message = f"{head}.{body}".encode()
+    return f"{head}.{body}.{_b64(_signature(sign, str(header.get('alg')), message, ident))}"
+
+
+def _signature(sign: Any, alg: str, message: bytes, ident: dict[str, Any]) -> bytes:
+    hashes = {"RS256": RSAAlgorithm.SHA256, "RS384": RSAAlgorithm.SHA384}
+    if sign == "none":
+        signature = b""
+    elif sign in ("hs256-pem", "hs256-jwk"):
+        public = ident["key"].public_key()
+        secret = (
+            public.public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+            if sign == "hs256-pem"
+            else json.dumps(ident["jwk"]).encode()
+        )
+        digest = hashlib.sha512 if alg == "HS512" else hashlib.sha256
+        signature = hmac.new(secret, message, digest).digest()
+    elif sign == "attacker":
+        signature = RSAAlgorithm(RSAAlgorithm.SHA256).sign(message, ident["attacker"])
+    elif sign == "key" or isinstance(sign, dict):
+        signature = RSAAlgorithm(hashes[alg]).sign(message, ident["key"])
+    else:
+        raise AssertionError(f"unknown sign {sign!r}")
+    return signature
+
+
+@pytest.mark.parametrize("case", all_cases((IDENTITY,)))
+async def test_identity_case(case: Case, identity: dict[str, Any]) -> None:
+    data = expand(case.data, {})
+    if "token" in data:
+        token = build_token(data["token"], identity)
+
+        async def fetch(url: str) -> bytes:
+            return json.dumps({"keys": [identity["jwk"]]}).encode()
+
+        verifier = OidcVerifier(identity["oidc"], fetch=fetch)
+        if case.expected == "accept":
+            principal = await verifier.verify(f"Bearer {token}")
+            assert principal.kind == "oidc", case.id
+            assert principal.id == "alice@example.com", case.id
+        else:
+            assert case.expected == "refuse", case.id
+            with pytest.raises(AuthError):
+                await verifier.verify(f"Bearer {token}")
+        return
+    who = data["principal"]
+    caller = Principal(who["user"], frozenset(who.get("groups", [])), who.get("kind", "oidc"))
+    decision = PolicyEngine(identity["policy"]).evaluate(data["tool"], {}, principal=caller)
+    assert decision.decision == case.expected, f"{case.id}: {decision}"
+    if "check" in data:
+        assert decision.check == data["check"], f"{case.id}: decided by {decision.check}"

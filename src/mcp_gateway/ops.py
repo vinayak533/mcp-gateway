@@ -11,23 +11,28 @@
     The Prometheus text format (``telemetry.prometheus``), behind the bearer
     token unless ``require_auth: false``.
 
-Everything else goes to the MCP app behind :class:`~mcp_gateway.server.BearerAuth`.
+Everything else goes to the MCP app behind :class:`~mcp_gateway.server.Authenticate`.
 On a loopback bind the ``Host`` header is checked here too, so a web page using
 DNS rebinding cannot read these endpoints either.
 """
 
 from __future__ import annotations
 
-import hmac
 import json
+import logging
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp_gateway import __version__
 from mcp_gateway.audit import Metrics
 from mcp_gateway.logging_setup import RUN_ID
+
+if TYPE_CHECKING:
+    from mcp_gateway.identity import Authenticator
+
+log = logging.getLogger(__name__)
 
 READY_STATES = frozenset({"healthy", "degraded"})
 PREFIX = "mcp_gateway_guard"
@@ -227,7 +232,7 @@ class OpsEndpoints:
         *,
         status: Callable[[], Mapping[str, Any]],
         metrics: Metrics,
-        token: str,
+        authenticator: Authenticator,
         prometheus: bool,
         metrics_need_auth: bool,
         allowed_hosts: list[str] | None,
@@ -235,10 +240,23 @@ class OpsEndpoints:
         self.app = app
         self._status = status
         self._metrics = metrics
-        self._expected = f"Bearer {token}".encode()
+        self._authenticator = authenticator
         self._prometheus = prometheus
         self._metrics_need_auth = metrics_need_auth
         self._hosts = {h.encode().lower() for h in allowed_hosts} if allowed_hosts else None
+
+    async def _authorized(self, headers: Mapping[bytes, bytes]) -> bool:
+        """Whether the scrape carries credentials the MCP endpoint would accept."""
+        from mcp_gateway.identity import AuthError  # noqa: PLC0415
+
+        try:
+            await self._authenticator.verify(headers.get(b"authorization"))
+        except AuthError:
+            return False
+        except Exception:  # fail closed
+            log.exception("auth: the authenticator failed on a /metrics scrape")
+            return False
+        return True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
@@ -253,8 +271,7 @@ class OpsEndpoints:
             if not self._prometheus:
                 await self.app(scope, receive, send)
                 return
-            sent = headers.get(b"authorization", b"")
-            if self._metrics_need_auth and not hmac.compare_digest(sent, self._expected):
+            if self._metrics_need_auth and not await self._authorized(headers):
                 await _respond(send, 401, b'{"error":"unauthorized"}', b"application/json")
                 return
             text = render_prometheus(self._status(), self._metrics)

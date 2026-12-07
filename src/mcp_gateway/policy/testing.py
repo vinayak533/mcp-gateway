@@ -38,6 +38,14 @@ Information-flow labels (docs/design/taint.md)::
 An ``after`` call the policy lets run (allow, or require_approval taken as
 approved) counts as forwarded and answered, and adds its labels. One the policy
 denies fails the case: a setup step that cannot happen is a broken test.
+
+Who calls (docs/design/identity.md)::
+
+      - tool: db.query
+        principal: {user: alice@example.com, groups: [data-team]}
+        expect: allow
+
+Without ``principal``, a case calls as ``stdio`` (a local client, no groups).
 """
 
 from __future__ import annotations
@@ -51,10 +59,16 @@ from typing import Annotated, Any, Literal, TextIO
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from mcp_gateway.config import ConfigError, _format_problems, _read_yaml
-from mcp_gateway.policy.engine import Explanation, PolicyDecision, PolicyEngine
+from mcp_gateway.policy.engine import (
+    Explanation,
+    PolicyDecision,
+    PolicyEngine,
+    describe_principal,
+)
 from mcp_gateway.policy.labels import LabelHit, LabelStore, expiries, source_hits
 from mcp_gateway.policy.models import Decision, PolicyConfig
 from mcp_gateway.policy.ratelimit import RateLimiter
+from mcp_gateway.principal import STDIO, Principal
 
 MAX_REPEAT = 10_000
 MAX_AFTER = 100
@@ -67,6 +81,18 @@ class PriorCall(BaseModel):
 
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class CasePrincipal(BaseModel):
+    """Who makes a case's calls: a user as the identity provider names them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    user: Annotated[str, Field(min_length=1, max_length=256)]
+    groups: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list)
+
+    def principal(self) -> Principal:
+        return Principal(self.user, frozenset(self.groups), "oidc")
 
 
 class PolicyCase(BaseModel):
@@ -87,6 +113,13 @@ class PolicyCase(BaseModel):
         default_factory=list, description="Labels the session holds before the call."
     )
     adds: list[str] | None = Field(None, description="The labels this call adds if it runs.")
+    principal: CasePrincipal | None = Field(
+        None, description="Who calls; without it, stdio (a local client, no groups)."
+    )
+
+    @property
+    def caller(self) -> Principal:
+        return STDIO if self.principal is None else self.principal.principal()
 
     def label(self, index: int) -> str:
         return self.name or f"#{index + 1} {self.tool}"
@@ -137,7 +170,9 @@ def run_case(policy: PolicyConfig, case: PolicyCase, index: int = 0) -> CaseResu
     ]
     store.assume(case.session, case.labels)
     for i, prior in enumerate(case.after):
-        before = engine.evaluate(prior.tool, prior.arguments, session=case.session)
+        before = engine.evaluate(
+            prior.tool, prior.arguments, session=case.session, principal=case.caller
+        )
         if before.denied:
             problems.append(
                 f"after[{i}] ({prior.tool}) was denied ({_where(before)}: {before.reason}), "
@@ -148,9 +183,13 @@ def run_case(policy: PolicyConfig, case: PolicyCase, index: int = 0) -> CaseResu
         store.add(
             case.session, hits, tool=prior.tool, correlation_id=None, expires=expiries(policy)
         )
-    decision = engine.evaluate(case.tool, case.arguments, session=case.session)
+    decision = engine.evaluate(
+        case.tool, case.arguments, session=case.session, principal=case.caller
+    )
     for _ in range(case.repeat - 1):
-        decision = engine.evaluate(case.tool, case.arguments, session=case.session)
+        decision = engine.evaluate(
+            case.tool, case.arguments, session=case.session, principal=case.caller
+        )
     if case.adds is not None:
         added = sorted(h.label for h in call_labels(policy, case.tool, case.arguments, decision))
         if added != sorted(set(case.adds)):
@@ -250,10 +289,12 @@ def render_explanation(
     source: str,
     mode: str | None = None,
     adds: Sequence[LabelHit] = (),
+    caller: Principal | None = None,
 ) -> None:
     d = explanation.decision
     rows = [
         ("policy", source),
+        *([("caller", describe_principal(caller))] if caller is not None else []),
         ("tool", explanation.tool),
         ("arguments", json.dumps(dict(arguments), ensure_ascii=False, default=str)),
         ("rule", explanation.match),

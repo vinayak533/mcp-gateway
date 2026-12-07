@@ -63,6 +63,7 @@ from mcp_gateway.downstream import (
 from mcp_gateway.logging_setup import correlation_id
 from mcp_gateway.policy.labels import expiries, resource_hits
 from mcp_gateway.policy.models import PromptPolicy, ResourcePolicy
+from mcp_gateway.principal import STDIO, Principal
 from mcp_gateway.results import ResultPolicy, process_result
 from mcp_gateway.safe_regex import RegexTimeoutError, fullmatch
 from mcp_gateway.sanitize import clean_text, find_injection
@@ -300,9 +301,17 @@ class Passthrough:
 
     # -- reading ------------------------------------------------------------ #
     async def read_resource(
-        self, uri: str, session: str, scope: str | None = None
+        self,
+        uri: str,
+        session: str,
+        scope: str | None = None,
+        *,
+        principal: Principal | None = STDIO,
     ) -> mcp_types.ReadResourceResult:
-        """``scope`` is whose information-flow labels a read adds (default: ``session``)."""
+        """``scope`` is whose information-flow labels a read adds (default: ``session``).
+
+        ``principal=None`` (an HTTP request no authentication vouched for) is refused.
+        """
         parsed = split_gateway_uri(uri)
         server_name, inner = parsed if parsed is not None else ("", "")
         record: dict[str, Any] = {"session": session, "uri": uri[:MAX_URI_CHARS]}
@@ -311,6 +320,7 @@ class Passthrough:
         label_scope = session if scope is None else scope
 
         async def run(cid: str) -> mcp_types.ReadResourceResult:
+            _authenticated(principal)
             if parsed is None or not _uri_ok(inner):
                 raise PassthroughError(
                     f"Unknown resource {uri[:200]!r}: gateway resource URIs look like "
@@ -379,7 +389,12 @@ class Passthrough:
         return await self._audited("resource", record, run)
 
     async def get_prompt(
-        self, name: str, arguments: Mapping[str, Any] | None, session: str
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None,
+        session: str,
+        *,
+        principal: Principal | None = STDIO,
     ) -> mcp_types.GetPromptResult:
         server_name, sep, prompt = name.partition(".")
         record: dict[str, Any] = {"session": session, "prompt": name[:MAX_NAME_CHARS]}
@@ -387,6 +402,7 @@ class Passthrough:
             record["server"] = server_name
 
         async def run(cid: str) -> mcp_types.GetPromptResult:
+            _authenticated(principal)
             if not sep or not server_name or not prompt or len(name) > MAX_NAME_CHARS:
                 raise PassthroughError(
                     f"Unknown prompt {name[:200]!r}: gateway prompt names look like "
@@ -591,3 +607,8 @@ def _prompt_arguments(arguments: object) -> dict[str, str]:
             raise PassthroughError("a prompt argument is too long")
         out[key] = value
     return out
+
+
+def _authenticated(principal: Principal | None) -> None:
+    if principal is None:  # fail closed: only a wiring bug gets here
+        raise PassthroughError("Refused: the request is not authenticated.", INTERNAL_ERROR)

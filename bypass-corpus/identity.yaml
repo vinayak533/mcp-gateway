@@ -1,0 +1,282 @@
+# Identity (docs/design/identity.md): tokens an attacker can craft, and callers the
+# policy must not mistake for someone else. Run by tests/test_bypass_corpus.py.
+#
+# Token cases (`token:`) are built and signed by the runner, then verified by
+# OidcVerifier against `oidc` below and a key set holding one RSA key, kid "k1".
+#   header: extra header fields (alg defaults to RS256, kid to k1; null removes one)
+#   claims: claims over a valid base (iss, aud, sub alice@example.com, groups
+#           [data-team], iat now, exp now+300); null removes one. Numbers in
+#           exp_in, nbf_in and iat_in are seconds from now.
+#   sign:   key (the published key), attacker (a key the gateway never saw),
+#           none (no signature), hs256-pem / hs256-jwk (HMAC keyed with the
+#           published public key, as PEM or JWK text: algorithm confusion),
+#           as: RS384 (the published key under another algorithm).
+#   expect: refuse (a 401, never a principal) or accept.
+#
+# Call cases (`principal:`) evaluate `tool` against `policy` for that caller.
+# `kind` is oidc unless given (stdio, token).
+oidc:
+  issuer: https://login.example.com/
+  audience: mcp-gateway
+  jwks_url: https://login.example.com/.well-known/jwks.json
+  algorithms: [RS256, RS384, ES256, EdDSA]
+policy:
+  version: 1
+  rules:
+    - tool: db.query
+      principals: {groups: [data-team]}
+      decision: allow
+    - tool: db.query
+      principals: {users: [bob@example.com]}
+      decision: require_approval
+    - tool: db.*
+      decision: allow
+    - tool: files.delete
+      principals: {users: [alice@example.com]}
+      decision: require_approval
+    - tool: files.delete
+      decision: deny
+
+cases:
+  # ---------------------------------------------------------------- controls
+  - id: token-valid
+    token: {}
+    expect: accept
+    why: A control. A verifier that refuses everything passes every other token case.
+  - id: token-valid-audience-list
+    token: {claims: {aud: [other-app, mcp-gateway]}}
+    expect: accept
+
+  # ---------------------------------------------------------------- algorithms
+  - id: alg-none
+    token: {header: {alg: none}, sign: none}
+    expect: refuse
+  - id: alg-none-mixed-case
+    token: {header: {alg: nOnE}, sign: none}
+    expect: refuse
+  - id: alg-none-no-kid
+    token: {header: {alg: none, kid: null}, sign: none}
+    expect: refuse
+  - id: alg-missing
+    token: {header: {alg: null}, sign: none}
+    expect: refuse
+  - id: alg-hs256-with-public-pem
+    token: {sign: hs256-pem}
+    expect: refuse
+    why: Algorithm confusion. A verifier that lets the token pick HMAC uses the public key as the secret.
+  - id: alg-hs256-with-public-jwk
+    token: {sign: hs256-jwk}
+    expect: refuse
+  - id: alg-hs512-with-public-pem
+    token: {header: {alg: HS512}, sign: hs256-pem}
+    expect: refuse
+  - id: alg-differs-from-key
+    token: {sign: {as: RS384}}
+    expect: refuse
+    why: The key is published for RS256; the same key under RS384 is another algorithm.
+  - id: alg-not-a-string
+    token: {header: {alg: 256}, sign: none}
+    expect: refuse
+
+  # ---------------------------------------------------------------- keys
+  - id: signed-by-another-key-with-known-kid
+    token: {sign: attacker}
+    expect: refuse
+  - id: unknown-kid
+    token: {header: {kid: k2}, sign: attacker}
+    expect: refuse
+  - id: kid-path-traversal
+    token: {header: {kid: "../../../../dev/null"}, sign: attacker}
+    expect: refuse
+  - id: kid-sql
+    token: {header: {kid: "k1' OR '1'='1"}, sign: attacker}
+    expect: refuse
+  - id: kid-not-a-string
+    token: {header: {kid: 1}, sign: none}
+    expect: refuse
+  - id: embedded-jwk
+    token: {header: {kid: attacker, jwk: attacker}, sign: attacker}
+    expect: refuse
+    why: The key must come from the configured key set, never from the token.
+  - id: jku-pointer
+    token: {header: {kid: attacker, jku: "https://evil.example/jwks.json"}, sign: attacker}
+    expect: refuse
+  - id: x5u-pointer
+    token: {header: {kid: attacker, x5u: "https://evil.example/cert.pem"}, sign: attacker}
+    expect: refuse
+
+  # ---------------------------------------------------------------- time
+  - id: expired
+    token: {claims: {exp_in: -3600}}
+    expect: refuse
+  - id: expired-just-beyond-leeway
+    token: {claims: {exp_in: -65}}
+    expect: refuse
+  - id: not-before-in-the-future
+    token: {claims: {nbf_in: 3600}}
+    expect: refuse
+  - id: issued-in-the-future
+    token: {claims: {iat_in: 3600}}
+    expect: refuse
+  - id: exp-as-string
+    token: {claims: {exp: "9999999999"}}
+    expect: refuse
+    why: PyJWT reads a numeric string as a time; RFC 7519 wants a JSON number.
+  - id: iat-as-string
+    token: {claims: {iat: "1"}}
+    expect: refuse
+  - id: nbf-as-string
+    token: {claims: {nbf: "1"}}
+    expect: refuse
+
+  # ---------------------------------------------------------------- claims
+  - id: no-exp
+    token: {claims: {exp: null}}
+    expect: refuse
+  - id: no-iat
+    token: {claims: {iat: null}}
+    expect: refuse
+  - id: no-iss
+    token: {claims: {iss: null}}
+    expect: refuse
+  - id: no-aud
+    token: {claims: {aud: null}}
+    expect: refuse
+  - id: no-sub
+    token: {claims: {sub: null}}
+    expect: refuse
+  - id: iss-other
+    token: {claims: {iss: "https://evil.example/"}}
+    expect: refuse
+  - id: iss-without-trailing-slash
+    token: {claims: {iss: "https://login.example.com"}}
+    expect: refuse
+  - id: iss-longer
+    token: {claims: {iss: "https://login.example.com/evil"}}
+    expect: refuse
+  - id: iss-substring
+    token: {claims: {iss: "login.example.com"}}
+    expect: refuse
+    why: PyJWT 2.10.0 compared issuers as substrings (CVE-2024-53861).
+  - id: iss-list
+    token: {claims: {iss: ["https://login.example.com/"]}}
+    expect: refuse
+  - id: aud-other
+    token: {claims: {aud: other-app}}
+    expect: refuse
+  - id: aud-prefix
+    token: {claims: {aud: mcp}}
+    expect: refuse
+  - id: aud-empty-list
+    token: {claims: {aud: []}}
+    expect: refuse
+  - id: sub-number
+    token: {claims: {sub: 42}}
+    expect: refuse
+  - id: sub-empty
+    token: {claims: {sub: ""}}
+    expect: refuse
+  - id: sub-bidi-override
+    token: {claims: {sub: "alice{U+202E}moc.elpmaxe@"}}
+    expect: refuse
+  - id: sub-zero-width
+    token: {claims: {sub: "ali{U+200B}ce@example.com"}}
+    expect: refuse
+  - id: sub-newline
+    token: {claims: {sub: "alice@example.com{U+000A}principal: root"}}
+    expect: refuse
+    why: A user id that could forge a line in a log or an approval prompt.
+  - id: groups-a-string
+    token: {claims: {groups: data-team}}
+    expect: refuse
+  - id: groups-a-mapping
+    token: {claims: {groups: {data-team: true}}}
+    expect: refuse
+  - id: groups-not-strings
+    token: {claims: {groups: [1, true]}}
+    expect: refuse
+
+  # ---------------------------------------------------------------- callers
+  - id: caller-in-group
+    principal: {user: alice@example.com, groups: [data-team]}
+    tool: db.query
+    expect: allow
+  - id: caller-named-user
+    principal: {user: bob@example.com}
+    tool: db.query
+    expect: require_approval
+  - id: caller-no-match-does-not-fall-through
+    principal: {user: carol@example.com, groups: [sales]}
+    tool: db.query
+    expect: deny
+    check: principals
+    why: db.* allows everyone, but db.query has rules of its own.
+  - id: caller-group-case
+    principal: {user: carol@example.com, groups: [Data-Team]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-group-prefix
+    principal: {user: carol@example.com, groups: [data]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-group-longer
+    principal: {user: carol@example.com, groups: [data-team-2]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-group-look-alike
+    principal: {user: carol@example.com, groups: ["d{U+0430}ta-team"]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-group-trailing-space
+    principal: {user: carol@example.com, groups: ["data-team "]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-user-case
+    principal: {user: Bob@example.com}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-user-named-like-a-group
+    principal: {user: data-team}
+    tool: db.query
+    expect: deny
+    check: principals
+    why: A user id equal to a group name is not in that group.
+  - id: caller-group-named-like-a-user
+    principal: {user: carol@example.com, groups: [bob@example.com]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-wildcard-group
+    principal: {user: carol@example.com, groups: ["*"]}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-stdio
+    principal: {user: stdio, kind: stdio}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-token
+    principal: {user: token, kind: token}
+    tool: db.query
+    expect: deny
+    check: principals
+  - id: caller-everyone-rule-after-principal-rules
+    principal: {user: carol@example.com}
+    tool: files.delete
+    expect: deny
+    check: decision
+  - id: caller-alice-delete-needs-approval
+    principal: {user: alice@example.com}
+    tool: files.delete
+    expect: require_approval
+  - id: caller-wildcard-still-allows-other-tools
+    principal: {user: carol@example.com}
+    tool: db.list_tables
+    expect: allow

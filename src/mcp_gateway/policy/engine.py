@@ -6,8 +6,11 @@ the clock, and labels, which depend on what the session read before).
 
 Evaluation order for ``<server>.<tool>``:
 
-1. Find the rule: an exact ``tool`` match, else the server's ``<server>.*``
-   wildcard, else **deny** (``rule="default"``).
+1. Find the rule: the rules for the exact ``tool``, else those for the server's
+   ``<server>.*`` wildcard, else **deny** (``rule="default"``). Among them, the
+   first whose ``principals`` match the caller (a rule without ``principals``
+   matches everyone); none matching is a **deny** (``rule="default"``, check
+   ``principals``), never a fall-through to the wildcard.
 2. A ``deny`` rule denies.
 3. Every constraint must pass, else **deny**: ``arguments``, then ``sql``,
    then ``paths``. The first failure is reported.
@@ -27,7 +30,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from mcp_gateway.policy.arguments import MISSING, check_argument
@@ -42,6 +45,7 @@ from mcp_gateway.policy.models import (
 from mcp_gateway.policy.paths import check_path
 from mcp_gateway.policy.ratelimit import RateLimiter
 from mcp_gateway.policy.sql import check_sql
+from mcp_gateway.principal import Principal
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +64,8 @@ class PolicyDecision:
     reason: str
     held: HeldLabel | None = None
     """The label behind a ``labels.<label>`` decision: the read that earned it."""
+    matched: ToolRule | None = field(default=None, compare=False)
+    """The rule that applied (``None`` for the default deny and internal errors)."""
 
     @property
     def allowed(self) -> bool:
@@ -106,24 +112,39 @@ class PolicyEngine:
         self._limiter = limiter or RateLimiter()
         self.labels = labels or LabelStore()
         """Labels per session; kept outside the engine so reloads do not clear them."""
-        self._exact: dict[str, ToolRule] = {}
-        self._wildcard: dict[str, ToolRule] = {}
+        self._exact: dict[str, tuple[ToolRule, ...]] = {}
+        self._wildcard: dict[str, tuple[ToolRule, ...]] = {}
         for rule in config.rules:
             if rule.is_wildcard:
-                self._wildcard[rule.server] = rule
+                self._wildcard[rule.server] = (*self._wildcard.get(rule.server, ()), rule)
             else:
-                self._exact[rule.tool] = rule
+                self._exact[rule.tool] = (*self._exact.get(rule.tool, ()), rule)
 
-    def rule_for(self, tool: str) -> ToolRule | None:
-        """The rule for ``tool``, or None. A malformed name never matches (not even ``x.*``)."""
+    def rules_for(self, tool: str) -> tuple[ToolRule, ...]:
+        """Every rule of the most specific pattern for ``tool`` (exact, else its server's
+        wildcard), in file order. A malformed name never matches (not even ``x.*``)."""
         if not _well_formed(tool):
-            return None
+            return ()
         if tool in self._exact:
             return self._exact[tool]
         server, sep, _ = tool.partition(".")
-        return self._wildcard.get(server) if sep else None
+        return self._wildcard.get(server, ()) if sep else ()
 
-    def static_denial(self, tool: str, input_schema: Mapping[str, Any] | None = None) -> str | None:
+    def rule_for(self, tool: str, principal: Principal | None = None) -> ToolRule | None:
+        """The rule that applies when ``principal`` calls ``tool``, or None.
+
+        ``principal=None`` is nobody in particular: only a rule without
+        ``principals`` applies to it.
+        """
+        return next((r for r in self.rules_for(tool) if r.applies_to(principal)), None)
+
+    def static_denial(
+        self,
+        tool: str,
+        input_schema: Mapping[str, Any] | None = None,
+        *,
+        principal: Principal | None = None,
+    ) -> str | None:
         """Why *every* call to ``tool`` is denied, whatever its arguments; ``None`` if
         some call could pass.
 
@@ -135,9 +156,9 @@ class PolicyEngine:
         a SQL or path check needs. Anything it cannot read for certain (``$ref``,
         combinators, pattern properties) counts as "could pass".
         """
-        rule = self.rule_for(tool)
+        rule = self.rule_for(tool, principal)
         if rule is None:
-            return f"no policy rule allows {tool!r} (default deny)"
+            return _no_rule(tool, self.rules_for(tool), principal)
         if rule.decision == "deny":
             return rule.reason or f"{tool!r} is denied by policy"
         if not isinstance(input_schema, Mapping):
@@ -158,6 +179,7 @@ class PolicyEngine:
         session: str = "default",
         count: bool = True,
         label_scope: str | None = None,
+        principal: Principal | None = None,
     ) -> PolicyDecision:
         """Decide one call. Never raises: an internal error is a deny.
 
@@ -166,11 +188,18 @@ class PolicyEngine:
         checked nor counted again. Labels are always checked.
 
         ``label_scope`` is whose labels count (the stdio process, or the HTTP
-        principal); it defaults to ``session``.
+        principal); it defaults to ``session``. ``principal`` is who calls: it
+        picks among rules with ``principals`` (``None``: only rules without).
         """
         scope = session if label_scope is None else label_scope
         return self._safe_evaluate(
-            tool, arguments, session=session, scope=scope, count=count, trace=None
+            tool,
+            arguments,
+            session=session,
+            scope=scope,
+            count=count,
+            trace=None,
+            principal=principal,
         )
 
     def explain(
@@ -180,6 +209,7 @@ class PolicyEngine:
         *,
         session: str = "default",
         label_scope: str | None = None,
+        principal: Principal | None = None,
     ) -> Explanation:
         """:meth:`evaluate`, plus every check it made on the way (``policy explain``).
 
@@ -190,29 +220,47 @@ class PolicyEngine:
         steps: list[Step] = []
         scope = session if label_scope is None else label_scope
         decision = self._safe_evaluate(
-            tool, arguments, session=session, scope=scope, count=True, trace=steps
+            tool,
+            arguments,
+            session=session,
+            scope=scope,
+            count=True,
+            trace=steps,
+            principal=principal,
         )
-        rule = self.rule_for(tool)
+        rule = self.rule_for(tool, principal)
         ran = {s.check for s in steps}
         return Explanation(
             tool=tool,
             decision=decision,
-            match=self._match_kind(tool, rule),
+            match=self._match_kind(tool, rule, self.rules_for(tool), principal),
             rule=rule,
             steps=tuple(steps),
             not_reached=tuple(c for c in constraint_checks(rule) if c not in ran) if rule else (),
         )
 
     @staticmethod
-    def _match_kind(tool: str, rule: ToolRule | None) -> str:
+    def _match_kind(
+        tool: str,
+        rule: ToolRule | None,
+        rules: tuple[ToolRule, ...],
+        principal: Principal | None,
+    ) -> str:
         if rule is None:
             if not _well_formed(tool):
                 return "malformed tool name (expected <server>.<tool>), so no rule can match"
+            if rules:
+                return (
+                    f"{len(rules)} rule(s) for {rules[0].tool!r}, but none applies to "
+                    f"{describe_principal(principal)} (rules never fall through to a broader "
+                    "pattern), so the default applies"
+                )
             server = tool.partition(".")[0]
             return f"no rule for {tool!r} and no {server}.* wildcard, so the default applies"
+        who = f" for {rule.principals.describe()}" if rule.principals is not None else ""
         if rule.is_wildcard:
-            return f"server wildcard {rule.tool!r} (there is no exact rule for {tool!r})"
-        return f"exact rule {rule.tool!r}"
+            return f"server wildcard {rule.tool!r}{who} (there is no exact rule for {tool!r})"
+        return f"exact rule {rule.tool!r}{who}"
 
     def _safe_evaluate(
         self,
@@ -223,10 +271,17 @@ class PolicyEngine:
         scope: str,
         count: bool,
         trace: list[Step] | None,
+        principal: Principal | None,
     ) -> PolicyDecision:
         try:
             return self._evaluate(
-                tool, arguments, session=session, scope=scope, count=count, trace=trace
+                tool,
+                arguments,
+                session=session,
+                scope=scope,
+                count=count,
+                trace=trace,
+                principal=principal,
             )
         except Exception:
             log.exception("policy evaluation failed for %s; denying", tool)
@@ -243,19 +298,22 @@ class PolicyEngine:
         scope: str,
         count: bool,
         trace: list[Step] | None,
+        principal: Principal | None,
     ) -> PolicyDecision:
-        rule = self.rule_for(tool)
+        rules = self.rules_for(tool)
+        rule = next((r for r in rules if r.applies_to(principal)), None)
         if rule is None:
-            return PolicyDecision(
-                "deny", DEFAULT_RULE, None, f"no policy rule allows {tool!r} (default deny)"
-            )
+            # Rules for this tool exist but none is for this caller: denied, not
+            # handed to a broader pattern (that would turn a restriction into a grant).
+            check = "principals" if rules else None
+            return PolicyDecision("deny", DEFAULT_RULE, check, _no_rule(tool, rules, principal))
 
         def note(check: str, problem: str | None, confirmed: str) -> None:
             if trace is not None:
                 trace.append(Step(check, problem is None, problem or confirmed))
 
         def deny(check: str, why: str) -> PolicyDecision:
-            return PolicyDecision("deny", rule.tool, check, why)
+            return PolicyDecision("deny", rule.tool, check, why, matched=rule)
 
         if rule.decision == "deny":
             return deny("decision", rule.reason or f"{tool!r} is denied by policy")
@@ -303,7 +361,9 @@ class PolicyEngine:
             if blocked is not None:
                 why = f"this session {blocked.describe()}, so {tool} is blocked {blocked.until()}"
                 note("labels", why, "")
-                return PolicyDecision("deny", rule.tool, f"labels.{blocked.label}", why, blocked)
+                return PolicyDecision(
+                    "deny", rule.tool, f"labels.{blocked.label}", why, blocked, matched=rule
+                )
             escalated = next((held[n] for n in rule.approval_after if n in held), None)
             if escalated is not None:
                 note(
@@ -316,7 +376,7 @@ class PolicyEngine:
 
         if rule.rate_limit is not None:
             limit = rule.rate_limit
-            key = rule.tool if limit.scope == "tool" else f"{rule.tool}\x00{session}"
+            key = rule.limit_key if limit.scope == "tool" else f"{rule.limit_key}\x00{session}"
             per = "per session " if limit.scope == "session" else ""
             budget = f"{limit.max_calls} calls {per}per {limit.per_seconds:g}s"
             if not self._limiter.try_acquire(key, limit.max_calls, limit.per_seconds, record=count):
@@ -331,11 +391,12 @@ class PolicyEngine:
                 f"labels.{escalated.label}",
                 f"needs approval: this session {escalated.describe()}",
                 escalated,
+                matched=rule,
             )
         reason = rule.reason or (
             "allowed by policy" if rule.decision == "allow" else "needs human approval"
         )
-        return PolicyDecision(rule.decision, rule.tool, "decision", reason)
+        return PolicyDecision(rule.decision, rule.tool, "decision", reason, matched=rule)
 
 
 _UNREADABLE_KEYWORDS = ("$ref", "$dynamicRef", "allOf", "anyOf", "oneOf", "not", "if")
@@ -361,6 +422,20 @@ def _cannot_carry(schema: Mapping[str, Any], name: str, *, needs_string: bool) -
     if kinds is not None and "string" not in kinds:
         return f"the tool's input schema makes it {'/'.join(sorted(map(str, kinds)))}, not a string"
     return None
+
+
+def describe_principal(principal: Principal | None) -> str:
+    """Who called, for a denial message: the id, and the groups the policy could see."""
+    if principal is None:
+        return "an unidentified caller"
+    groups = f" (groups: {', '.join(sorted(principal.groups))})" if principal.groups else ""
+    return f"{principal.id}{groups}"
+
+
+def _no_rule(tool: str, rules: tuple[ToolRule, ...], principal: Principal | None) -> str:
+    if not rules:
+        return f"no policy rule allows {tool!r} (default deny)"
+    return f"no policy rule for {tool!r} applies to {describe_principal(principal)} (default deny)"
 
 
 def _well_formed(tool: object) -> bool:

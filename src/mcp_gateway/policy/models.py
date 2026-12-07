@@ -5,20 +5,25 @@ enforces them.
 
 Semantics:
 
-* A call is **denied** unless exactly one rule matches its tool. ``default`` can
-  only be ``deny``.
+* A call is **denied** unless a rule matches its tool (and, for a rule with
+  ``principals``, its caller). ``default`` can only be ``deny``.
 * ``decision: allow`` or ``require_approval`` applies only if every constraint
   on the rule passes (arguments, sql, paths, rate_limit). Any failed constraint
   turns the decision into deny.
 * An exact tool name (``files.read_file``) takes precedence over a server
   wildcard (``files.*``).
+* Several rules may share a tool pattern if they name different ``principals``.
+  Among them the first that matches the caller applies; if none does, the call
+  is denied: never a fall-through to a broader pattern.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -33,6 +38,9 @@ from pydantic import (
 
 from mcp_gateway.policy.sql_catalog import DANGEROUS_FUNCTIONS, DANGEROUS_FUNCTIONS_BY_DIALECT
 from mcp_gateway.safe_regex import pattern_problem
+
+if TYPE_CHECKING:
+    from mcp_gateway.principal import Principal
 
 Decision = Literal["allow", "deny", "require_approval"]
 SqlStatement = Literal["select", "insert", "update", "delete"]
@@ -364,8 +372,71 @@ class LabelDefinition(_Strict):
     )
 
 
+PrincipalName = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class PrincipalMatch(_Strict):
+    """Who a rule applies to: any of ``users``, or anyone in any of ``groups``.
+
+    Names are exact, case-sensitive strings, as the identity provider issues them
+    (``users`` match the principal's id: the ``user_claim``; ``groups`` the
+    ``groups_claim``). Patterns are not supported, so a name cannot match more
+    than meant.
+    """
+
+    users: list[PrincipalName] = Field(default_factory=list)
+    groups: list[PrincipalName] = Field(default_factory=list)
+
+    @field_validator("users", "groups")
+    @classmethod
+    def _exact_names(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError(f"{info.field_name} has duplicates")
+        for name in value:
+            if any(c in name for c in "*?["):
+                raise ValueError(
+                    f"{name[:64]!r}: patterns are not supported in principals; list the exact names"
+                )
+            if any(unicodedata.category(c) == "Cc" for c in name):
+                raise ValueError(f"{name[:64]!r} contains control characters")
+        return value
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.users and not self.groups:
+            raise ValueError(
+                "principals needs users or groups (a rule for everyone has no principals:)"
+            )
+        return self
+
+    def matches(self, principal: Principal | None) -> bool:
+        if principal is None:
+            return False
+        return principal.id in self.users or not principal.groups.isdisjoint(self.groups)
+
+    @property
+    def key(self) -> str:
+        """The same for two matches naming the same principals, in any order."""
+        return json.dumps([sorted(self.users), sorted(self.groups)])
+
+    def describe(self) -> str:
+        parts = []
+        if self.users:
+            parts.append("users: " + ", ".join(self.users))
+        if self.groups:
+            parts.append("groups: " + ", ".join(self.groups))
+        return "; ".join(parts)
+
+
 class ToolRule(_Strict):
     tool: Annotated[str, Field(pattern=TOOL_PATTERN)]
+    principals: PrincipalMatch | None = Field(
+        None,
+        description=(
+            "Only for these users or groups. Rules for one tool are tried in file order; "
+            "a rule without principals applies to everyone and comes last."
+        ),
+    )
     decision: Decision
     reason: str | None = Field(None, description="Shown in denials and the audit log.")
     arguments: dict[str, ArgumentConstraint] = Field(default_factory=dict)
@@ -394,6 +465,16 @@ class ToolRule(_Strict):
     def label_names(self) -> list[str]:
         """Every label this rule acts on, blocked first."""
         return [*self.blocked_after, *self.approval_after]
+
+    def applies_to(self, principal: Principal | None) -> bool:
+        return self.principals is None or self.principals.matches(principal)
+
+    @property
+    def limit_key(self) -> str:
+        """The rate limiter's key: one bucket per rule, stable across reloads."""
+        if self.principals is None:
+            return self.tool
+        return f"{self.tool}\x00principals={self.principals.key}"
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -514,13 +595,21 @@ class PolicyConfig(_Strict):
             | {s.server for label in self.labels.values() for s in label.sources}
         )
 
-    def rule_for(self, tool: str) -> ToolRule | None:
-        """The rule for ``tool`` (exact, else its server's wildcard), without name checks."""
-        exact = next((r for r in self.rules if r.tool == tool), None)
-        if exact is not None:
+    def rules_for(self, tool: str) -> list[ToolRule]:
+        """The rules for ``tool``: its exact rules, else its server's wildcard rules.
+
+        No name checks; see :meth:`PolicyEngine.rules_for` for the engine's lookup.
+        """
+        exact = [r for r in self.rules if r.tool == tool]
+        if exact:
             return exact
         server = tool.partition(".")[0]
-        return next((r for r in self.rules if r.is_wildcard and r.server == server), None)
+        return [r for r in self.rules if r.is_wildcard and r.server == server]
+
+    def rule_for(self, tool: str, principal: Principal | None = None) -> ToolRule | None:
+        """The rule that applies when ``principal`` calls ``tool`` (``None``: nobody in
+        particular, so only a rule without ``principals``)."""
+        return next((r for r in self.rules_for(tool) if r.applies_to(principal)), None)
 
     @model_validator(mode="after")
     def _pin_sql_dialects(self) -> Self:
@@ -598,12 +687,20 @@ class PolicyConfig(_Strict):
     def _resolved_source(self, label: str, source: LabelSource) -> LabelSource:
         """Fill in what a source leaves to the rule: the path base, SQL argument, dialect."""
         where = f"label {label!r}, source {source.tool or source.resource}"
-        rule = self.rule_for(source.tool) if source.tool is not None else None
+        rules = self.rules_for(source.tool) if source.tool is not None else []
         if source.paths is not None:
             paths = source.paths
             base = paths.relative_to
-            if base is None and rule is not None:
-                base = next((p.base_dir for p in rule.paths if p.argument == paths.argument), None)
+            if base is None:
+                # A label is the call's, whoever makes it: the rules for each
+                # principal must agree on where a relative path is read from.
+                bases = {p.base_dir for r in rules for p in r.paths if p.argument == paths.argument}
+                if len(bases) > 1:
+                    raise ValueError(
+                        f"{where}: paths needs relative_to, because the rules for "
+                        f"{source.tool} read argument {paths.argument!r} from different folders"
+                    )
+                base = next(iter(bases), None)
             if base is None:
                 raise ValueError(
                     f"{where}: paths needs relative_to (the folder a relative path is read "
@@ -614,7 +711,13 @@ class PolicyConfig(_Strict):
             )
         if source.sql is not None:
             sql = source.sql
-            argument = sql.argument or (rule.sql.argument if rule and rule.sql else "sql")
+            arguments = {r.sql.argument for r in rules if r.sql}
+            if sql.argument is None and len(arguments) > 1:
+                raise ValueError(
+                    f"{where}: sql needs argument, because the rules for {source.tool} "
+                    "check different arguments"
+                )
+            argument = sql.argument or next(iter(arguments), "sql")
             pinned = (
                 self.servers[source.server].sql_dialect if source.server in self.servers else None
             )
@@ -651,10 +754,26 @@ class PolicyConfig(_Strict):
 
     @field_validator("rules")
     @classmethod
-    def _unique_tools(cls, rules: list[ToolRule]) -> list[ToolRule]:
-        seen: set[str] = set()
+    def _rule_order(cls, rules: list[ToolRule]) -> list[ToolRule]:
+        """Rules may share a tool pattern only if each names different principals, and a
+        rule for everyone (no ``principals``) comes last: none after it could apply."""
+        by_tool: dict[str, list[ToolRule]] = {}
         for rule in rules:
-            if rule.tool in seen:
-                raise ValueError(f"more than one rule for {rule.tool!r}")
-            seen.add(rule.tool)
+            by_tool.setdefault(rule.tool, []).append(rule)
+        for tool, group in by_tool.items():
+            if sum(r.principals is None for r in group) > 1:
+                raise ValueError(f"more than one rule for {tool!r} without principals")
+            seen: set[str] = set()
+            for i, rule in enumerate(group):
+                if rule.principals is None:
+                    if i != len(group) - 1:
+                        raise ValueError(
+                            f"the rule for {tool!r} without principals must come last among "
+                            f"the rules for {tool!r}: it applies to everyone, so no rule "
+                            "after it could ever apply"
+                        )
+                    continue
+                if rule.principals.key in seen:
+                    raise ValueError(f"two rules for {tool!r} have the same principals")
+                seen.add(rule.principals.key)
         return rules

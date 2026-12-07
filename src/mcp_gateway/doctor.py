@@ -179,7 +179,7 @@ def check_servers(loaded: LoadedConfig, timeout: float) -> list[Check]:
                 details = [server.describe() if server else ""]
                 if status.protocol_version:
                     details.append(f"protocol {status.protocol_version}")
-                ruled = [t for t in tools if engine.rule_for(t.qualified_name) is not None]
+                ruled = [t for t in tools if engine.rules_for(t.qualified_name)]
                 denied = len(tools) - len(ruled)
                 if denied:
                     details.append(f"{denied} of {len(tools)} tools have no rule (denied)")
@@ -187,8 +187,8 @@ def check_servers(loaded: LoadedConfig, timeout: float) -> list[Check]:
                     t.qualified_name
                     for t in tools
                     if SHELL_TOOL.search(t.name)
-                    and (rule := engine.rule_for(t.qualified_name)) is not None
-                    and rule.decision == "allow"
+                    # Allowed for anyone: a rule for one group counts too.
+                    and any(r.decision == "allow" for r in engine.rules_for(t.qualified_name))
                 ]
                 check = Check(
                     f"server:{status.name}",
