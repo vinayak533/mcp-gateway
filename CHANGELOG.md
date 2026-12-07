@@ -9,6 +9,13 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- `evals/search_experiments.py` and `docs/search-at-scale.md`: what was tried
+  to keep tool search accurate at 1,000 tools (other tool documents, BM25 at
+  several weights, two-stage search, a cross-encoder reranker), each chosen
+  on half the eval queries and reported on the other half. None reached 90%
+  top-3 or beat today's search by more than one held-out query, so search is
+  unchanged. The reranker is not an extra: it lost, and its training data is
+  licensed for non-commercial research only.
 - The injection scan reads through look-alike letters from other alphabets
   and through base64 and hex. Text is also matched in its TR39 skeleton
   (Unicode's `confusables.txt`, version 18.0.0, vendored in

@@ -126,8 +126,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   bge-base's top-3 goes from 95.6% (35 tools) to 93.3% (50), 82.2% (200) and
   75.6% (1000); top-1 from 82.2% to 73.3%. Keyword search and a keyword +
   semantic hybrid did no better at any size, so the gateway does not use them
-  while the model is available. With hundreds of tools, give them descriptive
-  names and descriptions, or split them across gateways.
+  while the model is available. Other tool documents, BM25 blended in at
+  several weights, two-stage search (servers first) and a cross-encoder
+  reranker did not reach 90% top-3 at 1,000 tools either; the reranker was
+  worse and over ten times slower ([search-at-scale.md](search-at-scale.md)).
+  With hundreds of tools, give them descriptive names and descriptions, or
+  split them across gateways.
 - Search is English-oriented (bge-base-en-v1.5).
 - The first start loads the model (about 1 s, about 530 MiB of memory for
   bge-base on CPU). bge-small needs about 210 MiB but scored below the 90% top-3

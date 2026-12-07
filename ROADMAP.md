@@ -282,7 +282,7 @@ layers deep within a budget, 24 new corpus cases, false positives in
 `docs/testing.md` (0 of 1,135 tool documents). The optional classifier was
 not added.
 
-### [ ] 2.6 Search that holds up at 1,000 tools
+### [x] 2.6 Search that holds up at 1,000 tools
 
 Top-3 accuracy drops from 95.6% (35 tools) to 75.6% (1,000).
 
@@ -297,6 +297,11 @@ Top-3 accuracy drops from 95.6% (35 tools) to 75.6% (1,000).
 **Done when:** top-3 accuracy at 1,000 tools is at least 90% with p50
 `search_tools` latency under 50 ms on CPU, or the doc explains why not and
 what was tried.
+
+Done by the second route: 90% was **not** reached. `docs/search-at-scale.md`
+reports each change on a held-out half of the queries (best: 86.4% top-3,
+one query above today's 81.8%, within noise) and why; p50 stays at 21 ms.
+Nothing was kept. The multilingual option was not tried.
 
 ### [ ] 2.7 Stretch: protocol coverage
 
@@ -402,5 +407,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 5 / 7 |
+| 2. Security and scale | 2.1-2.7 | 6 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

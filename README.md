@@ -200,6 +200,7 @@ background, so a slow first `npx` download never makes the client give up on it.
 | Search and performance (CPU only) | |
 | --- | --- |
 | top-3 search accuracy, 45 queries over 35 tools | 95.6% |
+| the same queries among 1,000 tools ([what was tried](docs/search-at-scale.md)) | 75.6% |
 | `search_tools` latency, p50 at 1,000 tools | 22 ms |
 | keyword search before the model is downloaded, p50 at 1,000 tools | 1.3 ms |
 
