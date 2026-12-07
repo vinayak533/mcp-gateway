@@ -11,15 +11,16 @@ catch real bugs.
 | Property tests | `tests/test_properties_*.py` | every push and PR, 200 examples per test |
 | Bypass corpus | `bypass-corpus/`, `tests/test_bypass_corpus.py` | every push and PR, and every local commit (pre-commit hook) |
 | Invariant tests | `tests/test_invariants.py` | every push and PR |
+| Policy-test action, end to end | `actions/policy-test`, `.github/workflows/policy-test-action.yml` | every push, and PRs that touch it, the gateway or the examples; Linux, macOS, Windows, plus a broken policy that must fail |
 | Fuzzers | `tests/fuzz/` | every push and PR (200 examples); nightly on Linux and Windows (20,000) |
 | Mutation testing | `policy/`, `make mutate` | weekly on Linux, fails below a minimum score |
 | Search eval and benchmarks | `evals/`, `benchmarks/` | by hand (`make eval-search`, `make bench`) |
 
 ## How many tests
 
-**2236 test cases from 737 test functions** (2026-12-07, Windows).
-Parametrization accounts for the difference: 114 of the functions run once per
-parameter set and produce 1613 of the cases. The count includes:
+**2277 test cases from 773 test functions** (2026-12-07, Windows).
+Parametrization accounts for the difference: 116 of the functions run once per
+parameter set and produce 1620 of the cases. The count includes:
 
 - the **481 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
@@ -38,7 +39,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `2236 tests collected`. No marker is
+The last line it prints is the count: `2277 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.

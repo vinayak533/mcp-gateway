@@ -9,6 +9,24 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- A GitHub Action for policy tests, `actions/policy-test`: it installs the
+  gateway at the action's own commit (dependencies from that commit's
+  `uv.lock`, into a virtual environment under `RUNNER_TEMP`) and runs
+  `policy test` on the given files (paths or glob patterns), so a pull request
+  that breaks an expected verdict fails with an annotation on the case's line,
+  titled with its name. Inputs reach its steps only through environment
+  variables and the files reach the gateway as separate arguments. CI runs it
+  on the example policies on Linux, macOS and Windows, and checks that a policy
+  with one verdict broken fails with that case's annotation. See
+  `docs/policies.md#policy-tests-in-ci-github-actions`.
+- `policy test` takes several files (every one runs; the worst result sets the
+  exit status, 2 when a file or its policy cannot be read) and
+  `--format github`, which adds an `::error` annotation per failing case on the
+  line where it starts, and per unreadable file. The readable report is
+  printed between `stop-commands` markers so that case names cannot inject
+  workflow commands.
+- `examples/policy-tests/`: test files for `config/policies.yaml` and
+  `examples/configs/policies.readonly.yaml`.
 - `evals/search_experiments.py` and `docs/search-at-scale.md`: what was tried
   to keep tool search accurate at 1,000 tools (other tool documents, BM25 at
   several weights, two-stage search, a cross-encoder reranker), each chosen

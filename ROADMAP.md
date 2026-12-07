@@ -318,7 +318,7 @@ Only after the tasks above.
 
 Goal: easy to adopt for teams, and present where developers already work.
 
-### [ ] 3.1 GitHub Action for policy tests
+### [x] 3.1 GitHub Action for policy tests
 
 Let teams review policy changes like code. `mcp-gateway-guard policy test FILE`
 already exists (exit 0 if all pass, 1 otherwise).
@@ -331,6 +331,12 @@ already exists (exit 0 if all pass, 1 otherwise).
 
 **Done when:** a pull request that breaks an expected verdict fails with an
 annotation naming the case.
+
+Done: `actions/policy-test` (installs the gateway at the action's own commit,
+with that commit's locked dependencies) and `policy test --format github`.
+CI (`policy-test-action.yml`) runs it on `examples/policy-tests/` on three
+OSes and checks that a policy with one verdict broken fails with that case's
+annotation.
 
 ### [ ] 3.2 Ten more policy templates
 
@@ -408,4 +414,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 0 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 1 / 6 |
