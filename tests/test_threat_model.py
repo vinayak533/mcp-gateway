@@ -37,8 +37,8 @@ def defined_tests() -> dict[str, set[str]]:
     return found
 
 
-def test_the_table_covers_t1_to_t19() -> None:
-    assert list(threat_rows()) == [f"T{n}" for n in range(1, 20)]
+def test_the_table_covers_t1_to_t21() -> None:
+    assert list(threat_rows()) == [f"T{n}" for n in range(1, 22)]
 
 
 def test_every_threat_cites_tests_that_exist() -> None:

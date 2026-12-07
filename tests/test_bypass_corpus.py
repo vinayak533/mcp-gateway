@@ -7,26 +7,44 @@ a bypass is found or suspected (see bypass-corpus/README.md).
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import os
 import re
 import shutil
 import sys
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import mcp_types
 import pytest
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from jwt.algorithms import RSAAlgorithm
 
 from conftest import ROOT
-from mcp_gateway.config import load_policy_config
-from mcp_gateway.policy import PolicyEngine, RateLimiter
+from mcp_gateway.audit import AuditLog, verify_chain
+from mcp_gateway.checkpoint import check_log, read_checkpoints, write_checkpoint
+from mcp_gateway.config import OidcSettings, load_policy_config
+from mcp_gateway.identity import AuthError, OidcVerifier
+from mcp_gateway.policy import PolicyConfig, PolicyEngine, RateLimiter
+from mcp_gateway.policy.labels import ANSWERED, LabelStore, expiries, source_hits
+from mcp_gateway.principal import Principal
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
 from mcp_gateway.sanitize import clean_tool, tool_injection
 
 CORPUS = ROOT / "bypass-corpus"
 POLICY_CASES = ("sql.yaml", "paths.yaml", "arguments.yaml", "tools.yaml")
+TAINT = "taint.yaml"
+IDENTITY = "identity.yaml"
+AUDIT = "audit.yaml"
 _CHAR = re.compile(r"\{U\+([0-9A-Fa-f]{4,6})\}")
 _UNSET = object()
 
@@ -76,7 +94,7 @@ def all_cases(names: tuple[str, ...]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 def test_corpus_ids_are_unique_and_cases_complete() -> None:
     seen: set[str] = set()
-    for name in (*POLICY_CASES, "injection.yaml"):
+    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT):
         for case in load(name):
             assert case.id not in seen, f"duplicate id {case.id}"
             seen.add(case.id)
@@ -86,7 +104,7 @@ def test_corpus_ids_are_unique_and_cases_complete() -> None:
 
 def test_every_corpus_file_is_run() -> None:
     files = {p.name for p in CORPUS.glob("*.yaml")} - {"policy.yaml"}
-    assert files == {*POLICY_CASES, "injection.yaml"}
+    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT}
 
 
 # --------------------------------------------------------------------------- #
@@ -157,6 +175,242 @@ def test_injection_verdict(case: Case) -> None:
     assert got == case.expected, case.id
 
 
+# --------------------------------------------------------------------------- #
+# Information-flow labels: sequences of calls
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def taint_sandbox(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    root = tmp_path_factory.mktemp("taint")
+    allowed = root / "allowed"
+    for folder in ("sub", "keys", "secrets"):
+        (allowed / folder).mkdir(parents=True)
+    for name in ("notes.txt", "sub/a.txt", ".env", ".env.local", "keys/server.pem"):
+        (allowed / name).write_text("x", encoding="utf-8")
+    (allowed / "secrets" / "token.txt").write_text("x", encoding="utf-8")
+    (root / "secret").mkdir()
+    (root / "secret" / ".env").write_text("x", encoding="utf-8")
+    try:
+        (allowed / "link-to-env.txt").symlink_to(allowed / ".env")
+        symlinks = True
+    except OSError:  # Windows without the symlink privilege
+        symlinks = False
+    places = {"ROOT": str(root), "ALLOWED": str(allowed), "SEP": os.sep}
+    corpus = yaml.safe_load((CORPUS / TAINT).read_text(encoding="utf-8"))
+    configs = {}
+    for name, section in corpus["policies"].items():
+        path = root / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(expand(section, places)), encoding="utf-8")
+        configs[name] = load_policy_config(path)
+    return {"configs": configs, "places": places, "symlinks": symlinks}
+
+
+@pytest.mark.parametrize("case", all_cases((TAINT,)))
+def test_taint_sequence(case: Case, taint_sandbox: dict[str, Any]) -> None:
+    if case.data.get("needs") == "symlink" and not taint_sandbox["symlinks"]:
+        pytest.skip("cannot create a symlink here")
+    data = expand(case.data, taint_sandbox["places"])
+    configs = taint_sandbox["configs"]
+    config, limiter, store = configs["base"], RateLimiter(), LabelStore()
+    for i, step in enumerate(data["steps"]):
+        if "reload" in step:
+            # A reload builds a new engine over the same store, as PolicyStore does.
+            config = configs[step["reload"]]
+            continue
+        tool, args, scope = step["tool"], step["args"], step.get("session", "a")
+        where = f"{case.id} step {i} ({scope}: {tool})"
+        decision = PolicyEngine(config, limiter, store).evaluate(
+            tool, args, session=scope, label_scope=scope
+        )
+        assert decision.decision == step["expect"], f"{where}: {decision}"
+        if "check" in step:
+            assert decision.check == step["check"], f"{where}: decided by {decision.check}"
+        added: list[str] = []
+        if decision.decision == "allow" and step.get("outcome", "ok") in ANSWERED:
+            # The call "ran", and its answer reached the agent: label the session.
+            hits = source_hits(config, tool, args)
+            added = store.add(scope, hits, tool=tool, correlation_id=None, expires=expiries(config))
+        if "adds" in step:
+            assert sorted(added) == sorted(step["adds"]), f"{where}: added {added}"
+
+
 def test_corpus_policy_loads_like_any_policy(tmp_path: Path) -> None:
     shutil.copy(CORPUS / "policy.yaml", tmp_path / "policy.yaml")
     assert load_policy_config(tmp_path / "policy.yaml").rules
+
+
+# --------------------------------------------------------------------------- #
+# Identity: crafted tokens, and callers that look like someone else
+# --------------------------------------------------------------------------- #
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+@pytest.fixture(scope="module")
+def identity() -> dict[str, Any]:
+    data = yaml.safe_load((CORPUS / IDENTITY).read_text(encoding="utf-8"))
+    key = rsa.generate_private_key(65537, 2048)
+    jwk = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk.update({"kid": "k1", "alg": "RS256", "use": "sig"})
+    return {
+        "oidc": OidcSettings.model_validate(data["oidc"]),
+        "policy": PolicyConfig.model_validate(data["policy"]),
+        "key": key,
+        "jwk": jwk,
+        "attacker": rsa.generate_private_key(65537, 2048),
+    }
+
+
+def build_token(spec: dict[str, Any], ident: dict[str, Any]) -> str:
+    """A token as identity.yaml's header comment describes: built, then signed."""
+    now = int(time.time())
+    claims: dict[str, Any] = {
+        "iss": ident["oidc"].issuer,
+        "aud": ident["oidc"].audience,
+        "sub": "alice@example.com",
+        "groups": ["data-team"],
+        "iat": now,
+        "exp": now + 300,
+    }
+    for name, value in (spec.get("claims") or {}).items():
+        if name in ("exp_in", "nbf_in", "iat_in"):
+            claims[name.removesuffix("_in")] = now + value
+        elif value is None:
+            claims.pop(name, None)
+        else:
+            claims[name] = value
+    header: dict[str, Any] = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+    attacker_jwk = RSAAlgorithm.to_jwk(ident["attacker"].public_key(), as_dict=True)
+    for name, value in (spec.get("header") or {}).items():
+        if value is None:
+            header.pop(name, None)
+        else:
+            header[name] = attacker_jwk if (name, value) == ("jwk", "attacker") else value
+    sign = spec.get("sign", "key")
+    if isinstance(sign, dict):
+        header["alg"] = sign["as"]
+    head = _b64(json.dumps(header).encode())
+    body = _b64(json.dumps(claims).encode())
+    message = f"{head}.{body}".encode()
+    return f"{head}.{body}.{_b64(_signature(sign, str(header.get('alg')), message, ident))}"
+
+
+def _signature(sign: Any, alg: str, message: bytes, ident: dict[str, Any]) -> bytes:
+    hashes = {"RS256": RSAAlgorithm.SHA256, "RS384": RSAAlgorithm.SHA384}
+    if sign == "none":
+        signature = b""
+    elif sign in ("hs256-pem", "hs256-jwk"):
+        public = ident["key"].public_key()
+        secret = (
+            public.public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+            if sign == "hs256-pem"
+            else json.dumps(ident["jwk"]).encode()
+        )
+        digest = hashlib.sha512 if alg == "HS512" else hashlib.sha256
+        signature = hmac.new(secret, message, digest).digest()
+    elif sign == "attacker":
+        signature = RSAAlgorithm(RSAAlgorithm.SHA256).sign(message, ident["attacker"])
+    elif sign == "key" or isinstance(sign, dict):
+        signature = RSAAlgorithm(hashes[alg]).sign(message, ident["key"])
+    else:
+        raise AssertionError(f"unknown sign {sign!r}")
+    return signature
+
+
+@pytest.mark.parametrize("case", all_cases((IDENTITY,)))
+async def test_identity_case(case: Case, identity: dict[str, Any]) -> None:
+    data = expand(case.data, {})
+    if "token" in data:
+        token = build_token(data["token"], identity)
+
+        async def fetch(url: str) -> bytes:
+            return json.dumps({"keys": [identity["jwk"]]}).encode()
+
+        verifier = OidcVerifier(identity["oidc"], fetch=fetch)
+        if case.expected == "accept":
+            principal = await verifier.verify(f"Bearer {token}")
+            assert principal.kind == "oidc", case.id
+            assert principal.id == "alice@example.com", case.id
+        else:
+            assert case.expected == "refuse", case.id
+            with pytest.raises(AuthError):
+                await verifier.verify(f"Bearer {token}")
+        return
+    who = data["principal"]
+    caller = Principal(who["user"], frozenset(who.get("groups", [])), who.get("kind", "oidc"))
+    decision = PolicyEngine(identity["policy"]).evaluate(data["tool"], {}, principal=caller)
+    assert decision.decision == case.expected, f"{case.id}: {decision}"
+    if "check" in data:
+        assert decision.check == data["check"], f"{case.id}: decided by {decision.check}"
+
+
+# --------------------------------------------------------------------------- #
+# Audit log tampering after signed checkpoints
+# --------------------------------------------------------------------------- #
+def _write_entries(log: Path, count: int, start: int = 0) -> None:
+    audit = AuditLog(log)
+    try:
+        for i in range(start, start + count):
+            audit.write("call", tool="t.x", n=i)
+    finally:
+        audit.close()
+
+
+def _tamper(  # noqa: PLR0912 - one branch per step the header comment lists
+    step: dict[str, Any], log: Path, folder: Path, attacker: Ed25519PrivateKey
+) -> None:
+    (action, value), *_ = step.items()
+    lines = log.read_bytes().splitlines(keepends=True)
+    if action == "append":
+        _write_entries(log, value, start=1000)
+    elif action == "cut_newest":
+        log.write_bytes(b"".join(lines[: len(lines) - value]))
+    elif action == "rewrite":
+        log.unlink()
+        _write_entries(log, value, start=500)
+    elif action == "edit_entry":
+        lines[value] = lines[value].replace(b'"tool":"t.x"', b'"tool":"t.y"')
+        log.write_bytes(b"".join(lines))
+    elif action == "drop_entry":
+        del lines[value]
+        log.write_bytes(b"".join(lines))
+    elif action == "fake_rotation":
+        made_up = "f" * 64
+        first = json.dumps({"prev": made_up, "event": "call", "history_dropped_through": made_up})
+        log.write_bytes(first.encode() + b"\n")
+        _write_entries(log, 3, start=700)
+    elif action in ("edit_checkpoint", "repoint", "resign"):
+        head = verify_chain(log).last_hash
+        for file in folder.glob("*.json"):
+            fields = json.loads(file.read_text(encoding="utf-8"))
+            if action == "edit_checkpoint":
+                fields.update(value)
+            elif action == "repoint":
+                fields["hash"] = head
+            else:
+                payload = {k: v for k, v in fields.items() if k != "signature"}
+                raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+                fields["signature"] = base64.b64encode(attacker.sign(raw)).decode()
+            file.write_text(json.dumps(fields), encoding="utf-8")
+    elif action == "delete_checkpoints":
+        for file in folder.glob("*.json"):
+            file.unlink()
+    elif action == "junk_checkpoint":
+        (folder / "junk.json").write_text(value, encoding="utf-8")
+    else:
+        raise AssertionError(f"unknown tamper step {step}")
+
+
+@pytest.mark.parametrize("case", all_cases((AUDIT,)))
+def test_audit_tampering(case: Case, tmp_path: Path) -> None:
+    log, folder = tmp_path / "logs" / "audit.jsonl", tmp_path / "checkpoints"
+    key = Ed25519PrivateKey.generate()
+    _write_entries(log, 4)
+    write_checkpoint(verify_chain(log), key, folder, log, datetime(2030, 1, 1, tzinfo=UTC))
+    _write_entries(log, 2, start=4)
+    write_checkpoint(verify_chain(log), key, folder, log, datetime(2030, 1, 2, tzinfo=UTC))
+    for step in case.data["tamper"]:
+        _tamper(step, log, folder, Ed25519PrivateKey.generate())
+    report = check_log(log, read_checkpoints(folder, key.public_key()))
+    assert ("intact" if report.ok else "detected") == case.expected, (case.id, report.problems)

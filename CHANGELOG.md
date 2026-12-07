@@ -9,11 +9,84 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- `evals/search_experiments.py` and `docs/search-at-scale.md`: what was tried
+  to keep tool search accurate at 1,000 tools (other tool documents, BM25 at
+  several weights, two-stage search, a cross-encoder reranker), each chosen
+  on half the eval queries and reported on the other half. None reached 90%
+  top-3 or beat today's search by more than one held-out query, so search is
+  unchanged. The reranker is not an extra: it lost, and its training data is
+  licensed for non-commercial research only.
+- The injection scan reads through look-alike letters from other alphabets
+  and through base64 and hex. Text is also matched in its TR39 skeleton
+  (Unicode's `confusables.txt`, version 18.0.0, vendored in
+  `src/mcp_gateway/data/unicode/` with its license and a pinned SHA-256 that
+  is checked on load; `scripts/update_confusables.py VERSION` regenerates it;
+  nothing is fetched at runtime), and runs of base64 (standard or URL-safe)
+  and hex that decode to readable text are scanned too, two layers deep,
+  within 64 KiB of decoded text and 64 runs per scan. A finding says
+  `(in look-alike letters)` or `(decoded from base64)`. Applies to tool
+  results and to tool descriptions. 24 new cases in
+  `bypass-corpus/injection.yaml`. `evals/injection_false_positives.py`
+  counts flags on text that should be clean; see `docs/testing.md`.
+- Signed audit checkpoints. `audit keygen --out FILE` makes an Ed25519 key;
+  `audit checkpoint --key FILE --out DIR` verifies the chain and signs the
+  newest entry's hash into DIR (the key may also come from
+  `MCP_GATEWAY_AUDIT_KEY`; neither key nor checkpoints may live in the audit
+  log's folder); `audit verify --checkpoints DIR --public-key FILE.pub` fails
+  when the log was cut off through, or rewritten since, any signed checkpoint,
+  and when a checkpoint is forged, altered or missing. A checkpoint rotated
+  away is accepted, with a warning, only when a later one is still in the log.
+  See `docs/configuration.md#signed-checkpoints`.
+- Multi-user identity over HTTP. `serve.auth.oidc` verifies each request's
+  OIDC / JWT bearer token against the identity provider's JWKS (configured, not
+  discovered; asymmetric algorithms only; `alg: none` and `HS*` refused; exact
+  issuer; audience; expiry with `leeway_seconds`; `required_claims`; keys cached
+  for `jwks_cache_seconds`, an unknown key id refetches at most once per
+  `jwks_refresh_min_seconds`). A token that fails any check gets 401, never an
+  anonymous caller. The token's user and groups become the principal: rules
+  take `principals: {users, groups}` (several rules may share a `tool:` pattern;
+  the first matching applies; no fall-through to a broader pattern, so no match
+  is a deny with check `principals`); every audit entry written for a request
+  carries `principal` and `groups`; approval prompts say who asks; rate limits
+  are per user and per rule; information-flow labels are per user
+  (`user:<id>`) instead of one scope for the whole gateway. `policy explain`
+  takes `--user` and `--group`; `policy test` cases take `principal:`. A static
+  `auth_token` still works as before (one principal, `token`). New
+  `bypass-corpus/identity.yaml`. See `docs/configuration.md`,
+  `docs/policies.md#rules-for-some-callers-principals` and
+  `docs/design/identity.md`.
+- HTTP: a read deadline for requests, which uvicorn lacks. A client must send a
+  whole request (headers and body) within `serve.read_timeout_seconds` (10 s)
+  of opening the connection or starting the request; slower clients
+  (slow loris) are disconnected while `/livez` and real calls keep working.
+  New `serve:` settings: `read_timeout_seconds`, `keep_alive_seconds` (5),
+  `max_incomplete_request_bytes` (16384) and `max_connections` (off).
+- Information-flow labels (taint tracking). A policy declares `labels:` with
+  `sources` (path names such as `.env`, `*.pem` or a `secrets` folder; SQL
+  tables; resources; whole tools), and a rule lists `blocked_after` or
+  `approval_after`. A session that read a source is denied the blocked tools,
+  or needs approval for them, with a message naming the earlier read ("this
+  session read '.env' with files.read_file at 10:42:07 UTC"). Labels belong to
+  the stdio process or, over HTTP, the principal; they survive a hot reload;
+  input the matcher cannot decide adds the label. Audit entries gain
+  `labels_added`, `label`, `label_source`, `labels_held` and, on reload,
+  `labels_orphaned`. `policy test` cases take `after:`, `labels:` and `adds:`;
+  `policy explain` takes `--label`. New `bypass-corpus/taint.yaml`. See
+  `docs/policies.md#information-flow-labels` and `docs/design/taint.md`.
 - A recordable 30-second demo: `docs/demo/demo.tape` for VHS, recorded with
   `make demo` / `.\make.ps1 demo` (a clear message and exit status 1 when VHS
   is not installed). It runs against the example SQLite server with a
   throwaway configuration in a temporary folder, and `tests/test_demo.py`
   replays its commands without VHS. See `docs/demo/README.md`.
+
+### Changed
+- `pyjwt[crypto]` (2.15.1 or later) is a direct dependency; it was already
+  installed as a dependency of `mcp`.
+
+### Security
+- Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which
+  `make audit-deps` flags for 30 advisories fixed in 4.3.0 (among them
+  CVE-2026-144334, CVE-2026-144338, CVE-2026-144381 and CVE-2026-144388).
 
 ### Documentation
 - The README's first screen says the problem in one sentence, keeps a slot

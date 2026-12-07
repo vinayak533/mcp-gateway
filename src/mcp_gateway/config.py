@@ -541,6 +541,104 @@ class SecuritySettings(_Strict):
     )
 
 
+ASYMMETRIC_ALGORITHMS = frozenset(
+    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+)
+"""The JWT algorithms ``serve.auth.oidc`` may accept. Never ``none`` or ``HS*``: with a
+public key set, a symmetric algorithm would make a public key the shared secret
+(algorithm confusion)."""
+
+ClaimName = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")]
+
+
+class OidcSettings(_Strict):
+    """Verify each HTTP request's JWT against one identity provider.
+
+    See docs/design/identity.md. The gateway holds no secret: it only verifies.
+    """
+
+    issuer: Annotated[str, Field(min_length=1, max_length=2048)] = Field(
+        description="The tokens' `iss` claim must equal this exactly."
+    )
+    audience: Annotated[str, Field(min_length=1, max_length=2048)] = Field(
+        description="The tokens' `aud` claim must be or contain this."
+    )
+    jwks_url: AnyHttpUrl = Field(
+        description=(
+            "Where the identity provider publishes its signing keys (a JWKS document). "
+            "https:// only, except to localhost. Not discovered from the issuer."
+        )
+    )
+    algorithms: Annotated[list[str], Field(min_length=1)] = Field(
+        default_factory=lambda: ["RS256", "ES256", "EdDSA"],
+        description="Accepted signature algorithms; asymmetric only.",
+    )
+    leeway_seconds: Annotated[float, Field(ge=0, le=300)] = Field(
+        60.0, description="Clock skew allowed when checking exp, nbf and iat."
+    )
+    user_claim: ClaimName = Field(
+        "sub", description="The claim that names the user (the principal's id)."
+    )
+    groups_claim: ClaimName = Field(
+        "groups", description="The claim that lists the user's groups (a list of strings)."
+    )
+    required_claims: list[ClaimName] = Field(
+        default_factory=list,
+        description=(
+            "Claims a token must carry with a value that is not false, null or empty, in "
+            "addition to exp, iat, iss, aud and user_claim (e.g. email_verified)."
+        ),
+    )
+    jwks_cache_seconds: Annotated[float, Field(ge=1, le=86400)] = Field(
+        300.0, description="How long fetched keys are trusted before they are fetched again."
+    )
+    jwks_refresh_min_seconds: Annotated[float, Field(ge=1, le=3600)] = Field(
+        30.0,
+        description=(
+            "A token signed by a key not in the cached set makes the gateway fetch the "
+            "keys again, at most this often (so made-up key ids cannot flood the provider)."
+        ),
+    )
+
+    @field_validator("algorithms")
+    @classmethod
+    def _asymmetric_only(cls, value: list[str]) -> list[str]:
+        for alg in value:
+            if alg not in ASYMMETRIC_ALGORITHMS:
+                raise ValueError(
+                    f"algorithm {alg[:32]!r} is not allowed; use asymmetric ones only "
+                    f"({', '.join(sorted(ASYMMETRIC_ALGORITHMS))}). 'none' and HS* are "
+                    "refused: the gateway verifies with public keys, and a symmetric "
+                    "algorithm would turn a public key into the shared secret"
+                )
+        if len(set(value)) != len(value):
+            raise ValueError("algorithms has duplicates")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        url = self.jwks_url
+        if url.username or url.password:
+            raise ValueError("jwks_url must not contain credentials")
+        if url.scheme != "https" and not _is_loopback(url.host):
+            raise ValueError("jwks_url must be https:// (plain http:// only to localhost)")
+        if self.jwks_refresh_min_seconds > self.jwks_cache_seconds:
+            raise ValueError("jwks_refresh_min_seconds cannot be longer than jwks_cache_seconds")
+        return self
+
+
+class AuthSettings(_Strict):
+    """Other ways than ``serve.auth_token`` to authenticate HTTP requests."""
+
+    oidc: OidcSettings | None = Field(
+        None,
+        description=(
+            "Each request carries a JWT from an OpenID Connect identity provider; each "
+            "user is their own principal (policy rules, audit, labels, rate limits)."
+        ),
+    )
+
+
 class ServeSettings(_Strict):
     """How the agent reaches the gateway itself."""
 
@@ -548,8 +646,13 @@ class ServeSettings(_Strict):
     host: str = "127.0.0.1"
     port: Annotated[int, Field(ge=1, le=65535)] = 8080
     auth_token: SecretStr | None = Field(
-        None, description="Bearer token the agent must send. Required for streamable_http."
+        None,
+        description=(
+            "Bearer token the agent must send. streamable_http needs this or auth.oidc; "
+            "everyone holding it is one principal."
+        ),
     )
+    auth: AuthSettings = Field(default_factory=AuthSettings)
     allow_remote: bool = Field(False, description="Allow binding to a non-loopback address.")
     shutdown_grace_seconds: Annotated[float, Field(ge=0, le=3600)] = Field(
         10.0,
@@ -558,14 +661,45 @@ class ServeSettings(_Strict):
             "the gateway stops anyway. New calls are refused meanwhile."
         ),
     )
+    read_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = Field(
+        10.0,
+        description=(
+            "HTTP: a client must send a whole request (headers and body) within this many "
+            "seconds of opening the connection or starting the request, else the "
+            "connection is closed (protection against slow-loris clients)."
+        ),
+    )
+    keep_alive_seconds: Annotated[int, Field(ge=1, le=300)] = Field(
+        5, description="HTTP: an idle connection between requests is closed after this long."
+    )
+    max_incomplete_request_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = Field(
+        16384,
+        description=(
+            "HTTP: a request head still incomplete after this many bytes is refused (400)."
+        ),
+    )
+    max_connections: Annotated[int, Field(ge=2)] | None = Field(
+        None,
+        description=(
+            "HTTP: answer 503 once this many connections or requests are open. Off by "
+            "default: idle and slow connections count too, so a cap lets slow clients "
+            "lock out real ones; read_timeout_seconds limits how long they stay."
+        ),
+    )
 
     @model_validator(mode="after")
     def _secure_http(self) -> Self:
+        token = self.auth_token.get_secret_value() if self.auth_token else ""
+        if token and self.auth.oidc is not None:
+            raise ValueError(
+                "auth_token and auth.oidc cannot both be set: pick one way to authenticate"
+            )
         if self.transport != "streamable_http":
             return self
-        token = self.auth_token.get_secret_value() if self.auth_token else ""
-        if len(token) < 16:  # noqa: PLR2004
-            raise ValueError("streamable_http needs an auth_token of at least 16 characters")
+        if self.auth.oidc is None and len(token) < 16:  # noqa: PLR2004
+            raise ValueError(
+                "streamable_http needs an auth_token of at least 16 characters, or auth.oidc"
+            )
         if not _is_loopback(self.host) and not self.allow_remote:
             raise ValueError("binding to a non-loopback host needs allow_remote: true")
         return self
@@ -1190,6 +1324,12 @@ def load_config(
         f"{prefix}rules[{i}] ({rule.tool}): server {rule.server!r} is not defined in {config_name}"
         for i, rule in enumerate(policies.rules)
         if rule.server not in names
+    ] + [
+        f"{prefix}labels.{label}.sources[{i}]: server {source.server!r} is not defined in "
+        f"{config_name}"
+        for label, definition in policies.labels.items()
+        for i, source in enumerate(definition.sources)
+        if source.server not in names
     ]
     if unknown:
         raise ConfigError(policy_path or config_name, unknown)

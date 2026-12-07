@@ -182,7 +182,12 @@ in a property name; once per tool and reason). A `call` entry has `correlation_i
 `approver`, `approval`, `status`, `duration_ms`, `result_bytes`, `truncated`,
 `redacted` (counts by kind), `suspicious_result`, `hidden_injection` (the
 phrase was spelled in invisible characters, which were removed), `result_stripped`,
-`result_blocked`, `policy_version`.
+`result_blocked`, `policy_version`, and for [information-flow
+labels](policies.md#information-flow-labels): `labels_added` (a source call),
+`label` and `label_source` (the label behind a denial or an escalation, and the
+read that added it), `labels_held` (on an approval). A `policy.reload` entry
+lists `labels_orphaned`: labels some session holds that the new policy no
+longer defines.
 
 Every entry starts with `prev`, the sha256 of the line before it (64 zeros for
 the very first entry), and the chain runs on across rotated files. When rotation
@@ -205,11 +210,47 @@ pass it back with `--expect` later: if that entry is gone, `verify` fails.
 Entries written after the noted one are protected only once a newer hash is
 noted.
 
+#### Signed checkpoints
+
+`audit checkpoint` does the noting for you, with a signature: it verifies the
+chain, signs the hash of the newest entry with an Ed25519 key, and writes the
+checkpoint (a small JSON file, never overwritten) to a folder outside the log's.
+`audit verify --checkpoints DIR` checks every checkpoint's signature, then that
+every checkpointed entry is still in the log:
+
+```bash
+mcp-gateway-guard audit keygen --out /secure/audit-signing.key   # writes .key and .key.pub
+mcp-gateway-guard audit checkpoint --key /secure/audit-signing.key --out /archive/checkpoints
+mcp-gateway-guard audit verify --checkpoints /archive/checkpoints --public-key /secure/audit-signing.key.pub
+```
+
+- **What it finds:** the log cut off through a checkpointed entry, or rewritten
+  (a new, self-consistent chain), even if the checkpoint folder sits where the
+  log's writer can reach it: a checkpoint cannot be forged or edited without
+  the key. A checkpoint signed by another key, altered, or unreadable fails
+  verification; so does an empty or missing folder.
+- **The key:** from `--key FILE`, or the PEM text in `MCP_GATEWAY_AUDIT_KEY`
+  (for schedulers that pass secrets in the environment). Never read from, and
+  checkpoints never written to, the audit log's folder. Keep the private key
+  away from the account the gateway runs as, so a compromised gateway cannot
+  sign a rewritten log. Verifying needs only the `.pub` file.
+- **Rotation:** an old checkpoint whose entry was rotated away is accepted when
+  a checkpoint signed later is still in the log (the intact chain through it
+  vouches for everything before), and reported as a warning. The newest
+  checkpoint must always be found, so take checkpoints more often than
+  `backup_count` rotations.
+- **What it does not do:** entries newer than the last checkpoint can still be
+  cut off unseen, and a checkpoint folder deleted together with the log only
+  shows as "no checkpoints". Run `audit checkpoint` on a schedule, as a user
+  other than the gateway's, and copy checkpoints off the machine. The gateway
+  does not sign checkpoints itself: it would need the key.
+
 `status` is one of: `ok`, `tool_error` (the tool ran and reported an error),
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
 `blocked_changed_definition`, `approval_pending`, `approval_rejected`,
 `approval_timeout`, `approval_unavailable`, `approval_stale` (approved, but the
-tool's definition or the policy changed while the person was deciding),
+tool's definition or the policy changed, or the session gained a label the
+rule names, while the person was deciding),
 `result_blocked` (the tool ran; its result was withheld), `unavailable`,
 `timeout`, `downstream_error`, `audit_unavailable`, `dry_run`, `internal_error`.
 
@@ -246,8 +287,57 @@ What happens to every tool result before the agent sees it. A policy rule's
 | --- | --- | --- |
 | `transport` | `stdio` | or `streamable_http` |
 | `host` / `port` | `127.0.0.1` / `8080` | HTTP bind address (endpoint `/mcp`) |
-| `auth_token` | none | **required** for HTTP, 16+ characters; clients send `Authorization: Bearer <token>` |
+| `auth_token` | none | one shared secret, 16+ characters; clients send `Authorization: Bearer <token>`. HTTP needs this or `auth.oidc`, not both |
+| `auth.oidc` | none | per-user identity from OIDC / JWT bearer tokens; see below |
 | `allow_remote` | `false` | required to bind a non-loopback address |
+| `read_timeout_seconds` | `10` | a client must send a whole request, headers and body, within this long of opening the connection or starting the request; otherwise the connection is closed. Data that trickles in does not extend it (slow-loris protection). 0 < value <= 300 |
+| `keep_alive_seconds` | `5` | an idle connection between requests is closed after this long (uvicorn's `timeout_keep_alive`) |
+| `max_incomplete_request_bytes` | `16384` | a request head still incomplete after this many bytes is refused with 400 (h11's `max_incomplete_event_size`) |
+| `max_connections` | none | answer 503 once this many connections or requests are open (uvicorn's `limit_concurrency`). Off by default: idle and slow connections count too, so a cap would let slow clients lock out real ones; `read_timeout_seconds` is what limits them |
+
+uvicorn closes a connection that stays idle *between* requests, but sets no
+timer while a request is still arriving, so the gateway adds one: its HTTP
+protocol is uvicorn's h11 protocol with a read deadline (`http_limits.py`). A
+request whose body was still arriving when the deadline passed sees a
+disconnect. The approval page (`approval.web`) is loopback-only and keeps
+uvicorn's defaults.
+
+#### `serve.auth.oidc`: one principal per user
+
+With `auth_token`, everyone who holds the token is one caller, `token`. With
+`auth.oidc`, each request carries a JWT from your identity provider and the
+gateway verifies it against the provider's published keys; the token's user and
+groups become the caller that policy rules, rate limits, labels, approvals and
+the audit log see. The gateway holds no secret of its own.
+
+```yaml
+serve:
+  transport: streamable_http
+  auth:
+    oidc:
+      issuer: https://login.example.com/          # the `iss` claim, compared exactly
+      audience: mcp-gateway                       # must be in the `aud` claim
+      jwks_url: https://login.example.com/.well-known/jwks.json
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `issuer` | required | exact value of the `iss` claim |
+| `audience` | required | must appear in the `aud` claim |
+| `jwks_url` | required | where the signing keys are fetched; `https://` (plain `http://` only to a loopback host); no credentials in the URL. Not discovered from the issuer |
+| `algorithms` | `[RS256, ES256, EdDSA]` | asymmetric algorithms only (`RS*`, `PS*`, `ES*`, `EdDSA`); `none` and `HS*` are refused at load |
+| `leeway_seconds` | `60` | clock skew allowed on `exp`, `nbf`, `iat` (0 to 300) |
+| `user_claim` | `sub` | the claim that names the user |
+| `groups_claim` | `groups` | a list of group names; optional in the token |
+| `required_claims` | `[]` | claims that must be present and not false or empty, in addition to `exp`, `iat`, `iss`, `aud` and `user_claim` |
+| `jwks_cache_seconds` | `300` | how long fetched keys are trusted |
+| `jwks_refresh_min_seconds` | `30` | a token with an unknown key id refetches the keys at most this often |
+
+A token that fails any check gets 401 with `WWW-Authenticate: Bearer`; there is
+no anonymous caller. `/metrics` (when `require_auth` is on) takes the same
+tokens. Rules choose callers with `principals:`
+([policies.md](policies.md#rules-for-some-callers-principals)); the checks are
+listed in [design/identity.md](design/identity.md).
 
 ## Example configs
 
@@ -268,7 +358,7 @@ telemetry:
     metric_interval_seconds: 30
   prometheus:                  # GET /metrics, Streamable HTTP mode only
     enabled: true
-    require_auth: true         # scrapes send serve.auth_token as a bearer token
+    require_auth: true         # scrapes send serve.auth_token (or an OIDC token) as a bearer token
 ```
 
 `MCP_GATEWAY_LOG_FORMAT` (`text` or `json`, also `--log-format`) sets the

@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from mcp_gateway import __version__
+from mcp_gateway.principal import CURRENT
 
 log = logging.getLogger(__name__)
 
@@ -594,6 +595,10 @@ class AuditLog:
             "event": event,
             "gateway_version": __version__,
         }
+        principal = CURRENT.get()
+        if principal is not None and "principal" not in fields:
+            # Written while handling a request: say who sent it (principal.py).
+            fields = {**principal.audit_fields(), **fields}
         for key, value in fields.items():
             if value is None:
                 continue
@@ -677,14 +682,17 @@ def is_entry_hash(value: str) -> bool:
     return len(value) == len(GENESIS) and all(c in "0123456789abcdef" for c in value)
 
 
-def verify_chain(path: Path, expect: Iterable[str] = ()) -> ChainReport:
+def verify_chain(
+    path: Path, expect: Iterable[str] = (), *, missing_is_problem: bool = True
+) -> ChainReport:
     """Walk the log from the oldest rotated file to ``path`` and check every link.
 
     ``expect`` holds entry hashes noted earlier (the ``last_hash`` an earlier
     run printed, kept somewhere the log's writer cannot change). Each must
     still be in the log: one that is gone means the newest entries were cut
     off through it, or the whole log was rewritten. A plain chain cannot show
-    either on its own.
+    either on its own. With ``missing_is_problem=False`` a missing hash is only
+    listed in ``expected_missing``, for a caller that judges it (checkpoint.py).
     """
     report = ChainReport(files=audit_files(path))
     wanted = dict.fromkeys(h.strip().lower() for h in expect)
@@ -727,7 +735,7 @@ def verify_chain(path: Path, expect: Iterable[str] = ()) -> ChainReport:
                 report.entries += 1
     report.last_hash = previous
     _check_head(report, first_link, dropped_by_rotation)
-    _check_expected(report, wanted, seen)
+    _check_expected(report, wanted, seen, missing_is_problem)
     return report
 
 
@@ -740,12 +748,16 @@ def _check_head(report: ChainReport, first_link: str | None, dropped: set[str]) 
         )
 
 
-def _check_expected(report: ChainReport, wanted: Iterable[str], seen: set[str]) -> None:
+def _check_expected(
+    report: ChainReport, wanted: Iterable[str], seen: set[str], missing_is_problem: bool
+) -> None:
     for noted in wanted:
         if noted in seen:
             report.expected_found.append(noted)
             continue
         report.expected_missing.append(noted)
+        if not missing_is_problem:
+            continue
         rotated = "" if report.complete_history else " (or it was in a file rotated away)"
         report.problem(
             f"entry {noted[:16]}... noted earlier is not in the log: the newest entries "

@@ -40,7 +40,6 @@ SIGTERM (:mod:`mcp_gateway.shutdown`).
 from __future__ import annotations
 
 import base64
-import hmac
 import json
 import logging
 import socket
@@ -53,6 +52,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast
+from urllib.parse import quote
 
 import anyio
 import anyio.abc
@@ -92,6 +92,7 @@ from mcp_gateway.downstream import (
     split_qualified,
 )
 from mcp_gateway.errors import META_ERROR, tool_error_meta
+from mcp_gateway.identity import Authenticator, AuthError, OidcVerifier, StaticToken
 from mcp_gateway.index import (
     Embedder,
     FastEmbedEmbedder,
@@ -102,7 +103,9 @@ from mcp_gateway.index import (
 from mcp_gateway.logging_setup import RUN_ID, correlation_id, known_secrets
 from mcp_gateway.passthrough import SCHEME, Passthrough, PassthroughError
 from mcp_gateway.policy.engine import PolicyDecision
+from mcp_gateway.policy.labels import ANSWERED, LabelHit, expiries, source_hits
 from mcp_gateway.policy.store import PolicyStore
+from mcp_gateway.principal import CURRENT, STATE_KEY, STDIO, Principal
 from mcp_gateway.results import ResultPolicy, ResultRedactor, process_result
 from mcp_gateway.sanitize import (
     clean_text,
@@ -235,10 +238,21 @@ class CallContext:
     progress: ProgressFnT | None = None
     """Relays the downstream server's progress notifications to the client (a no-op
     when the client sent no progress token)."""
+    label_scope: str | None = None
+    """Whose information-flow labels this call reads and adds (``stdio``: the
+    gateway process; ``http``: the bearer-token principal; ``user:<id>``: an OIDC
+    user). Defaults to ``session``."""
+    principal: Principal | None = STDIO
+    """Who calls. ``None``: an HTTP request no authentication middleware vouched for,
+    which is refused (it can only be a wiring bug)."""
 
     @property
     def modern(self) -> bool:
         return self.protocol_version in MODERN_PROTOCOL_VERSIONS
+
+    @property
+    def scope(self) -> str:
+        return self.session if self.label_scope is None else self.label_scope
 
 
 class _Denied(Exception):
@@ -257,6 +271,44 @@ def _error_result(message: str, cid: str, code: str) -> mcp_types.CallToolResult
         is_error=True,
         meta={META_CID: cid, META_ERROR: tool_error_meta(code, cid)},
     )
+
+
+def _without_text(relay_to: ProgressFnT) -> ProgressFnT:
+    """Relay progress numbers but not the message text (for calls that add labels)."""
+
+    async def relay(progress: float, total: float | None, message: str | None) -> None:
+        await relay_to(progress, total, None)
+
+    return relay
+
+
+def _decision_fields(decision: PolicyDecision) -> dict[str, Any]:
+    """The audit fields of a policy decision (with the label read behind it, if any)."""
+    fields: dict[str, Any] = {
+        "decision": decision.decision,
+        "rule": decision.rule,
+        "check": decision.check,
+        "reason": decision.reason,
+    }
+    if decision.held is not None:
+        fields["label"] = decision.held.label
+        fields["label_source"] = decision.held.source_record()
+    matched = decision.matched
+    if matched is not None and matched.principals is not None:
+        fields["rule_principals"] = matched.principals.model_dump(exclude_defaults=True)
+    return fields
+
+
+def _authenticated(ctx: CallContext) -> None:
+    """Fail closed: an HTTP request no authentication middleware vouched for (only a
+    wiring bug gets here) is an internal error, audited, and nothing is forwarded."""
+    if ctx.principal is None:
+        raise RuntimeError("an HTTP request reached call_tool unauthenticated")
+
+
+def _requester(principal: Principal | None) -> str | None:
+    """Who to name in an approval prompt: an OIDC user (``stdio``/``token`` say nothing)."""
+    return principal.id if principal is not None and principal.kind == "oidc" else None
 
 
 def _json_size(value: Any) -> int:
@@ -655,7 +707,12 @@ class Gateway:
 
     def _on_policy_reload(self, ok: bool, message: str) -> None:
         self._policy_reload_failed = not ok
-        self.audit.try_write("policy.reload", ok=ok, message=message, version=self.policy.version)
+        extra: dict[str, Any] = {}
+        if ok and self.policy.orphaned_labels:
+            extra["labels_orphaned"] = self.policy.orphaned_labels
+        self.audit.try_write(
+            "policy.reload", ok=ok, message=message, version=self.policy.version, **extra
+        )
 
     async def _reindex_on_change(self) -> None:
         while True:
@@ -745,20 +802,28 @@ class Gateway:
         return list(self._visible.values())
 
     # -- search_tools ------------------------------------------------------- #
-    async def search_tools(self, query: str, limit: int | None = None) -> SearchToolsResult:
+    async def search_tools(
+        self, query: str, limit: int | None = None, principal: Principal | None = STDIO
+    ) -> SearchToolsResult:
+        if principal is None:
+            raise RuntimeError("an HTTP request reached search_tools unauthenticated")
         cid = uuid.uuid4().hex[:16]
         token = correlation_id.set(cid)
+        who = CURRENT.set(principal)
         try:
             with self.telemetry.span(
                 "mcp_gateway_guard.search_tools",
                 {"mcp_gateway_guard.correlation_id": cid},
                 server=True,
             ):
-                return await self._search_tools(cid, query, limit)
+                return await self._search_tools(cid, query, limit, principal)
         finally:
+            CURRENT.reset(who)
             correlation_id.reset(token)
 
-    async def _search_tools(self, cid: str, query: str, limit: int | None) -> SearchToolsResult:
+    async def _search_tools(
+        self, cid: str, query: str, limit: int | None, principal: Principal
+    ) -> SearchToolsResult:
         search = self.config.search
         query = clean_text(query)[: self.config.limits.max_query_chars]
         limit = max(1, min(limit or search.default_limit, search.max_limit))
@@ -783,7 +848,7 @@ class Gateway:
             if not enforcing:
                 return True
             name = tool.qualified_name
-            return engine.static_denial(name, raw_schemas.get(name)) is None
+            return engine.static_denial(name, raw_schemas.get(name), principal=principal) is None
 
         assert self.index is not None  # noqa: S101
         index = self.index
@@ -791,7 +856,7 @@ class Gateway:
         tools = []
         for hit in result.hits:
             name = hit.tool.qualified_name
-            rule = engine.rule_for(name)
+            rule = engine.rule_for(name, principal)
             annotations = hit.tool.tool.annotations
             tools.append(
                 FoundTool(
@@ -859,6 +924,7 @@ class Gateway:
         ctx = context or CallContext()
         cid = uuid.uuid4().hex[:16]
         token = correlation_id.set(cid)
+        who = CURRENT.set(ctx.principal)
         started = time.perf_counter()
         shown = tool if isinstance(cast("object", tool), str) else repr(tool)
         record: dict[str, Any] = {
@@ -909,6 +975,7 @@ class Gateway:
                     )
                 self._finish_call(record, started, span)
         finally:
+            CURRENT.reset(who)
             correlation_id.reset(token)
             self._inflight -= 1
             if self._inflight == 0:
@@ -934,6 +1001,7 @@ class Gateway:
         record: dict[str, Any],
     ) -> mcp_types.CallToolResult | mcp_types.InputRequiredResult:
         limits = self.config.limits
+        _authenticated(ctx)
         if not isinstance(tool, str) or not tool or len(tool) > MAX_TOOL_NAME:
             raise _Denied("not_found", "`tool` must be a tool name from search_tools.")
 
@@ -972,15 +1040,14 @@ class Gateway:
             ctx.request_state, tool=tool, arguments=arguments, session=ctx.session
         )
         decision = self.policy.engine.evaluate(
-            tool, arguments, session=ctx.session, count=not resuming
+            tool,
+            arguments,
+            session=ctx.session,
+            count=not resuming,
+            label_scope=ctx.scope,
+            principal=ctx.principal,
         )
-        record.update(
-            decision=decision.decision,
-            rule=decision.rule,
-            check=decision.check,
-            reason=decision.reason,
-            policy_version=self.policy.version,
-        )
+        record.update(_decision_fields(decision), policy_version=self.policy.version)
         mode = self.config.policy.mode
         needs_answer = mode == "enforce" and decision.decision == "require_approval"
         if has_state and not needs_answer:
@@ -995,6 +1062,8 @@ class Gateway:
             record.update(mode=mode, enforced=False)
             if mode == "dry-run":
                 record["status"] = "dry_run"
+                if not decision.denied:
+                    self._dry_run_labels(tool, arguments, ctx.scope, cid, record)
                 return _error_result(self._dry_run_text(tool, decision), cid, "dry_run")
             return await self._forward_logged(tool, arguments, decision, cid, record, ctx=ctx)
 
@@ -1063,7 +1132,11 @@ class Gateway:
         return tool not in self.changed_tools
 
     async def _still_approvable(
-        self, tool: str, arguments: Mapping[str, Any], req: ApprovalRequest, session: str
+        self,
+        tool: str,
+        arguments: Mapping[str, Any],
+        req: ApprovalRequest,
+        ctx: CallContext,
     ) -> bool:
         """After a person approved: is the call they saw still the call that would run?
 
@@ -1074,18 +1147,85 @@ class Gateway:
         only if the tool still has the definition the person was shown and the
         policy still lets the call through, with or without approval. The tool list
         is fetched from the server again first: a change it did not announce would
-        otherwise only show at the next health probe.
+        otherwise only show at the next health probe. And the session must not have
+        gained a label the rule acts on: the person approved without knowing of it.
         """
         if not await self._recheck(tool, req.id):
             return False
         if tool not in self._visible or self._pins.get(tool) != req.definition:
             log.warning("approval %s: %s changed while waiting; denying", req.id, tool)
             return False
-        again = self.policy.engine.evaluate(tool, arguments, session=session, count=False)
+        again = self.policy.engine.evaluate(
+            tool,
+            arguments,
+            session=ctx.session,
+            count=False,
+            label_scope=ctx.scope,
+            principal=ctx.principal,
+        )
         if again.denied:
             log.warning("approval %s: the policy now denies %s; denying", req.id, tool)
             return False
-        return True
+        return not self._labels_gained(tool, ctx, req)
+
+    def _relevant_labels(self, tool: str, ctx: CallContext) -> frozenset[str]:
+        """The labels the rule for this caller of ``tool`` acts on that its scope holds now."""
+        rule = self.policy.engine.rule_for(tool, ctx.principal)
+        if rule is None or not rule.label_names:
+            return frozenset()
+        held = self.policy.labels.held(ctx.scope)
+        return frozenset(name for name in rule.label_names if name in held)
+
+    def _labels_gained(self, tool: str, ctx: CallContext, req: ApprovalRequest) -> bool:
+        gained = sorted(self._relevant_labels(tool, ctx) - req.labels)
+        if gained:
+            log.warning(
+                "approval %s: the session gained label(s) %s while the person was deciding; "
+                "denying",
+                req.id,
+                ", ".join(gained),
+            )
+        return bool(gained)
+
+    def _history(self, scope: str) -> str | None:
+        """What the session has read, for approval prompts (``None`` if it holds no label)."""
+        held = self.policy.labels.held(scope)
+        if not held:
+            return None
+        reads = "; ".join(h.describe() for h in sorted(held.values(), key=lambda h: h.at or 0))
+        return f"{reads}. Check that the arguments do not carry that data out."
+
+    def _source_hits(self, tool: str, arguments: Mapping[str, Any]) -> list[LabelHit]:
+        """The labels this call adds if it runs; worked out before it is forwarded."""
+        try:
+            return source_hits(self.policy.engine.config, tool, arguments)
+        except Exception:
+            log.exception("%s: working out the call's labels failed; denying", tool)
+            raise _Denied(
+                "internal_error",
+                "mcp-gateway: internal error while checking what the call reads; it was not run",
+            ) from None
+
+    def _dry_run_labels(
+        self, tool: str, arguments: Mapping[str, Any], scope: str, cid: str, record: dict[str, Any]
+    ) -> None:
+        """A dry-run call the policy would let run adds its labels as if it had run, so
+        the verdicts reported for later calls are the ones enforce mode would give."""
+        hits = self._source_hits(tool, arguments)
+        if hits and self.policy.labels.admits(scope):
+            self._add_labels(scope, hits, tool, cid, record)
+
+    def _add_labels(
+        self, scope: str, hits: list[LabelHit], tool: str, cid: str, record: dict[str, Any]
+    ) -> None:
+        names = self.policy.labels.add(
+            scope,
+            hits,
+            tool=tool,
+            correlation_id=cid,
+            expires=expiries(self.policy.engine.config),
+        )
+        record["labels_added"] = names
 
     async def _forward_logged(
         self,
@@ -1097,7 +1237,24 @@ class Gateway:
         *,
         ctx: CallContext,
     ) -> mcp_types.CallToolResult:
-        """Steps 6 and 7: the ``forward`` audit entry (or a denial), then the call."""
+        """Steps 6 and 7: the ``forward`` audit entry (or a denial), then the call.
+
+        A call that matches a label source adds its labels once downstream output
+        for it may reach the agent (:data:`~mcp_gateway.policy.labels.ANSWERED`),
+        before the result is returned; its progress messages are relayed without
+        their text, which could carry data before the label is in place.
+        """
+        hits = self._source_hits(tool, arguments)
+        progress = ctx.progress
+        if hits:
+            if not self.policy.labels.admits(ctx.scope):
+                raise _Denied(
+                    "denied",
+                    f"Denied: {tool} reads labelled data, and the gateway cannot record labels "
+                    "for another session (its label store is full), so it was not run.",
+                )
+            if progress is not None:
+                progress = _without_text(progress)
         try:
             self.audit.write(
                 "forward", correlation_id=cid, tool=tool, arguments=arguments, rule=decision.rule
@@ -1107,8 +1264,15 @@ class Gateway:
                 "audit_unavailable", "Denied: the audit log cannot be written, so nothing runs."
             ) from None
 
-        raw = await self._forward(tool, arguments, ctx.progress)
-        rule = self.policy.engine.rule_for(tool)
+        try:
+            raw = await self._forward(tool, arguments, progress)
+        except _Denied as failed:
+            if hits and failed.status in ANSWERED:
+                self._add_labels(ctx.scope, hits, tool, cid, record)
+            raise
+        if hits:
+            self._add_labels(ctx.scope, hits, tool, cid, record)
+        rule = self.policy.engine.rule_for(tool, ctx.principal)
         policy = ResultPolicy.build(
             rule.result if rule is not None else None,
             self.config.results,
@@ -1233,7 +1397,7 @@ class Gateway:
             # a request without a pin would match), so the state is consumed as stale.
             if not await self._recheck(tool, "resume"):
                 definition = "<changed or unconfirmed>"
-            resumed, _ = self.elicitations.resume(
+            resumed, pending = self.elicitations.resume(
                 ctx.request_state,
                 ctx.input_responses,
                 tool=tool,
@@ -1241,7 +1405,12 @@ class Gateway:
                 session=ctx.session,
                 definition=definition,
             )
+            if resumed.approved and pending is not None and self._labels_gained(tool, ctx, pending):
+                return ApprovalOutcome.deny(resumed.approver, "stale")
             return resumed
+        held = self.policy.labels.held(ctx.scope)
+        if held:
+            record["labels_held"] = sorted(held)
         req = ApprovalRequest(
             tool=tool,
             arguments=arguments,
@@ -1249,6 +1418,9 @@ class Gateway:
             reason=decision.reason,
             correlation_id=cid,
             definition=definition,
+            labels=self._relevant_labels(tool, ctx),
+            history=self._history(ctx.scope),
+            requester=_requester(ctx.principal),
         )
         record["approval_id"] = req.id
         outcome: ApprovalOutcome | None = None
@@ -1273,7 +1445,7 @@ class Gateway:
                 break
         if outcome is None:
             return ApprovalOutcome.deny("none", "unavailable")
-        if outcome.approved and not await self._still_approvable(tool, arguments, req, ctx.session):
+        if outcome.approved and not await self._still_approvable(tool, arguments, req, ctx):
             return ApprovalOutcome.deny(outcome.approver, "stale")
         return outcome
 
@@ -1370,12 +1542,15 @@ class Gateway:
             self, name="mcp-gateway", version=__version__, instructions=INSTRUCTIONS
         )
 
-        async def search_tools(query: str, limit: int | None = None) -> SearchToolsResult:
-            return await gateway.search_tools(query, limit)
+        async def search_tools(
+            ctx: Context, query: str, limit: int | None = None
+        ) -> SearchToolsResult:
+            return await gateway.search_tools(query, limit, _principal(ctx))
 
         # Real objects, not the strings `from __future__ import annotations` makes: the
         # limit's bounds come from the config, which a string annotation cannot see.
         search_tools.__annotations__ = {
+            "ctx": Context,
             "query": Annotated[str, Field(description="What you want to do, in a few words.")],
             "limit": Annotated[
                 int | None,
@@ -1450,10 +1625,16 @@ class GatewayMCPServer(MCPServer[Any]):
         text = str(uri)
         if not text.startswith(SCHEME):
             return await super().read_resource(uri, context)
+        principal = _principal_of(context)
+        who = CURRENT.set(principal)
         try:
-            result = await self._gateway.passthrough.read_resource(text, _session_of(context))
+            result = await self._gateway.passthrough.read_resource(
+                text, _session_of(context), _label_scope_of(context), principal=principal
+            )
         except PassthroughError as exc:
             raise exc.to_mcp() from None
+        finally:
+            CURRENT.reset(who)
         out = []
         for item in result.contents:
             if isinstance(item, mcp_types.TextResourceContents):
@@ -1478,10 +1659,16 @@ class GatewayMCPServer(MCPServer[Any]):
                 message=f"Unknown prompt {name[:200]!r}: gateway prompt names look like "
                 "<server>.<prompt>; list prompts to see them.",
             )
+        principal = _principal_of(context)
+        who = CURRENT.set(principal)
         try:
-            return await self._gateway.passthrough.get_prompt(name, arguments, _session_of(context))
+            return await self._gateway.passthrough.get_prompt(
+                name, arguments, _session_of(context), principal=principal
+            )
         except PassthroughError as exc:
             raise exc.to_mcp() from None
+        finally:
+            CURRENT.reset(who)
 
 
 def _session_of(ctx: Context[Any, Any] | None) -> str:
@@ -1508,7 +1695,14 @@ def _session_key(ctx: Context) -> str:
     headers = ctx.headers
     if headers is not None:
         sid = headers.get("mcp-session-id")
-        return f"http:{sid}" if sid else "http"
+        key = f"http:{sid}" if sid else "http"
+        principal = _principal(ctx)
+        if principal is not None and principal.kind == "oidc":
+            # Each user has their own buckets and approvals: a client can only pick
+            # among its own user's. The id is quoted so no id and session id pair can
+            # spell another user's key.
+            return f"user:{quote(principal.id, safe='@.-_+~')}|{key}"
+        return key
     if ctx.protocol_version in MODERN_PROTOCOL_VERSIONS:
         return "stdio"
     session = ctx.request_context.session
@@ -1516,7 +1710,58 @@ def _session_key(ctx: Context) -> str:
     return f"conn:{id(connection):x}"
 
 
+def _label_scope(ctx: Context) -> str:
+    """Whose information-flow labels a request reads and adds (docs/design/taint.md).
+
+    Not the session key: over HTTP a client can drop its ``mcp-session-id`` and
+    open a new session at will (and 2026-07-28 requests have none), which would
+    shed every label. So labels belong to the principal: everyone holding the
+    static bearer token is one (``http``); with OIDC each user is their own
+    (``user:<id>``). Over stdio the gateway process serves one client.
+    """
+    if ctx.headers is None:
+        return "stdio"
+    principal = _principal(ctx)
+    if principal is None:
+        raise LookupError("an HTTP request without an authenticated principal")
+    return principal.label_scope
+
+
+def _principal(ctx: Context) -> Principal | None:
+    """Who sent the request: ``stdio``, or the principal the HTTP authentication
+    middleware verified and put in the ASGI ``state`` (never a header: headers are
+    client input). ``None`` for an HTTP request it did not see, which callers refuse."""
+    if ctx.headers is None:
+        return STDIO
+    scope = getattr(ctx.request_context.request, "scope", None)
+    state = scope.get("state") if isinstance(scope, Mapping) else None
+    principal = state.get(STATE_KEY) if isinstance(state, Mapping) else None
+    return principal if isinstance(principal, Principal) else None
+
+
+def _principal_of(ctx: Context[Any, Any] | None) -> Principal | None:
+    """:func:`_principal`, ``stdio`` outside a request (direct calls in tests), and
+    ``None`` (refused) if it cannot be told."""
+    if ctx is None:
+        return STDIO
+    try:
+        return _principal(ctx)
+    except (AttributeError, ValueError, LookupError):
+        return None
+
+
+def _label_scope_of(ctx: Context[Any, Any] | None) -> str:
+    """:func:`_label_scope`, or ``unknown`` outside a request (direct calls in tests)."""
+    if ctx is None:
+        return "unknown"
+    try:
+        return _label_scope(ctx)
+    except (AttributeError, ValueError, LookupError):
+        return "unknown"
+
+
 def _call_context(ctx: Context) -> CallContext:
+    principal = _principal(ctx)
     rc = ctx.request_context
     caps = ctx.client_capabilities
     session = rc.session
@@ -1541,38 +1786,68 @@ def _call_context(ctx: Context) -> CallContext:
         input_responses=ctx.input_responses,
         elicit=elicit,
         progress=relay_progress,
+        label_scope=_label_scope(ctx) if principal is not None else "unauthenticated",
+        principal=principal,
     )
 
 
 # --------------------------------------------------------------------------- #
 # Serving
 # --------------------------------------------------------------------------- #
-class BearerAuth:
-    """ASGI middleware: every HTTP request needs ``Authorization: Bearer <token>``."""
+class Authenticate:
+    """ASGI middleware: every HTTP request needs ``Authorization: Bearer <token>``.
 
-    def __init__(self, app: ASGIApp, token: str) -> None:
+    The authenticator (``serve.auth_token`` or ``serve.auth.oidc``) names the
+    principal, which goes into the request's ASGI ``state`` for the tool handlers;
+    anything it does not vouch for is a 401 and goes no further.
+    """
+
+    def __init__(self, app: ASGIApp, authenticator: Authenticator) -> None:
         self.app = app
-        self._expected = f"Bearer {token}".encode()
+        self._authenticator = authenticator
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            sent = dict(scope.get("headers") or []).get(b"authorization", b"")
-            if not hmac.compare_digest(sent, self._expected):
-                body = b'{"error":"unauthorized"}'
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 401,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"www-authenticate", b"Bearer"),
-                            (b"content-length", str(len(body)).encode()),
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": body})
+            sent = dict(scope.get("headers") or []).get(b"authorization")
+            try:
+                principal = await self._authenticator.verify(sent)
+            except AuthError as exc:
+                log.debug("auth: refused a request: %s", exc)
+                await _unauthorized(send, str(exc), has_token=bool(sent))
                 return
+            except Exception:  # fail closed
+                log.exception("auth: the authenticator failed; refusing the request")
+                await _unauthorized(send, "the request could not be authenticated", True)
+                return
+            state = scope.setdefault("state", {})
+            state[STATE_KEY] = principal
         await self.app(scope, receive, send)
+
+
+async def _unauthorized(send: Send, reason: str, has_token: bool) -> None:
+    body = json.dumps({"error": "unauthorized", "detail": reason}).encode()
+    # RFC 6750: no error code when no credentials were sent at all.
+    challenge = b'Bearer error="invalid_token"' if has_token else b"Bearer"
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 401,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"www-authenticate", challenge),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+def authenticator_for(serve: ServeSettings) -> Authenticator:
+    """The authenticator ``serve:`` asks for: OIDC tokens, else the static token."""
+    if serve.auth.oidc is not None:
+        return OidcVerifier(serve.auth.oidc)
+    assert serve.auth_token is not None  # noqa: S101 - enforced by the config schema
+    return StaticToken(serve.auth_token.get_secret_value())
 
 
 def _iso(ts: float | None) -> str | None:
@@ -1581,12 +1856,21 @@ def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
 
 
-def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = None) -> ASGIApp:
-    """The MCP app behind the bearer token; with ``gateway``, also the ops endpoints."""
+def http_app(
+    server: MCPServer,
+    serve: ServeSettings,
+    gateway: Gateway | None = None,
+    *,
+    authenticator: Authenticator | None = None,
+) -> ASGIApp:
+    """The MCP app behind authentication; with ``gateway``, also the ops endpoints.
+
+    ``authenticator`` defaults to the one ``serve:`` asks for (tests pass their own).
+    """
     from mcp_gateway.config import _is_loopback  # noqa: PLC0415
     from mcp_gateway.ops import OpsEndpoints  # noqa: PLC0415
 
-    assert serve.auth_token is not None  # noqa: S101 - enforced by the config schema
+    auth = authenticator if authenticator is not None else authenticator_for(serve)
     local = _is_loopback(serve.host)
     hosts = [f"{h}:{serve.port}" for h in ("127.0.0.1", "localhost", "[::1]")]
     security = TransportSecuritySettings(
@@ -1595,8 +1879,7 @@ def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = 
         allowed_origins=[f"http://{h}" for h in hosts] if local else [],
     )
     app = server.streamable_http_app(transport_security=security, host=serve.host)
-    token = serve.auth_token.get_secret_value()
-    authed: ASGIApp = BearerAuth(app, token)
+    authed: ASGIApp = Authenticate(app, auth)
     if gateway is None:
         return authed
     prom = gateway.config.telemetry.prometheus
@@ -1604,10 +1887,36 @@ def http_app(server: MCPServer, serve: ServeSettings, gateway: Gateway | None = 
         authed,
         status=gateway.status,
         metrics=gateway.metrics,
-        token=token,
+        authenticator=auth,
         prometheus=prom.enabled,
         metrics_need_auth=prom.require_auth,
         allowed_hosts=hosts if local else None,
+    )
+
+
+def uvicorn_config(
+    app: ASGIApp, serve: ServeSettings, *, host: str | None = None, port: int | None = None
+) -> uvicorn.Config:
+    """uvicorn's settings for the HTTP endpoint, from ``serve:``.
+
+    uvicorn has a keep-alive timeout but no timer while a request is arriving, so
+    the h11 protocol is swapped for one with a read deadline (``http_limits.py``).
+    """
+    import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
+
+    from mcp_gateway.http_limits import protocol_class  # noqa: PLC0415
+
+    return uvicorn.Config(
+        app,
+        host=serve.host if host is None else host,
+        port=serve.port if port is None else port,
+        log_config=None,
+        access_log=False,
+        timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
+        http=protocol_class(serve.read_timeout_seconds),
+        timeout_keep_alive=serve.keep_alive_seconds,
+        h11_max_incomplete_event_size=serve.max_incomplete_request_bytes,
+        limit_concurrency=serve.max_connections,
     )
 
 
@@ -1663,18 +1972,7 @@ async def run(
 
                 tg.start_soon(serve_stdio)
             else:
-                import uvicorn  # noqa: PLC0415 - see quiet_uvicorn
-
-                http = quiet_uvicorn(
-                    uvicorn.Config(
-                        http_app(server, serve, gateway),
-                        host=serve.host,
-                        port=serve.port,
-                        log_config=None,
-                        access_log=False,
-                        timeout_graceful_shutdown=max(1, int(serve.shutdown_grace_seconds)),
-                    )
-                )
+                http = quiet_uvicorn(uvicorn_config(http_app(server, serve, gateway), serve))
                 log.info("mcp-gateway-guard: listening on http://%s:%d/mcp", serve.host, serve.port)
 
                 async def serve_http(server_: uvicorn.Server) -> None:

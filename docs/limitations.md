@@ -29,10 +29,13 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **Prompt injection is mitigated, not solved.** The gateway limits what an
   injected agent can do and flags suspicious text, but cannot stop an LLM from
   being persuaded. Detection is a pattern heuristic and misses novel phrasing.
-  It reads through hidden characters, terminal escapes and full-width letters,
-  but not through look-alike letters from other alphabets, other languages, or
-  encodings such as base64. `results.injection: strip` / `block` remove or
-  withhold what it finds, nothing more.
+  It reads through hidden characters, terminal escapes, full-width letters,
+  look-alike letters from other alphabets (the skeletons of Unicode's
+  confusables list) and runs of base64 or hex, two layers deep. It does not
+  read other languages, other encodings (URL encoding, rot13, compression), a
+  third layer of encoding, past the first 16 KiB of an encoded run, or more
+  than 64 KiB of decoded text in one scan. `results.injection: strip` /
+  `block` remove or withhold what it finds, nothing more.
 - **Result redaction is pattern matching and off by default.** `results.redact`
   masks known secret shapes, the gateway's configured secrets and common PII
   formats (email, Luhn-valid card numbers, US SSNs, phone numbers); anything in
@@ -50,20 +53,56 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **Some schemas cannot be checked, and their calls are denied.** A `$ref` to
   another document, a check that takes over a second, or `patternProperties`
   together with `unevaluatedProperties`. The denial says which.
-- **Allowed tools can still leak data.** If a rule allows a tool that sends data
-  out (HTTP, email, chat), an injected agent can use it. Use `require_approval`.
+- **Information-flow labels cover what the policy declares, nothing more.**
+  A session that read a labelled source (`.env`, a `users` table, a resource) is
+  blocked from the tools marked `blocked_after` / `approval_after` for that label
+  ([policies.md](policies.md#information-flow-labels)). What remains:
+  - *Only declared sources label a session.* A secret read through a tool, path,
+    table or view that is not a source carries no label. Copying it somewhere
+    undeclared (writing `.env` into `notes.txt`) and reading that in a *new*
+    session launders it; in the same session the label is already held.
+  - *Only marked tools are blocked.* An outbound tool with no `blocked_after` /
+    `approval_after` still sends; mark every tool that can send data out.
+  - *Labels are lost when the gateway restarts.* They live in the gateway's
+    memory. A client that restarts the gateway and resumes the conversation, with
+    the secret still in the model's context, starts with a clean slate.
+  - *A label says the session saw a secret, not where it went.* Every marked tool
+    is blocked, even for data unrelated to the secret, and outbound arguments are
+    not searched for the secret's value (an encoding defeats that).
+  - *With a static `auth_token`, everyone who holds it is one label scope*, so
+    one client's read blocks the others. With `serve.auth.oidc` each user is a
+    scope, and at most 10,000 users can read labelled sources in one gateway run
+    (the next one is denied that read; labels are never dropped to make room).
+  - *`search_tools` does not reflect labels*: a blocked tool is still listed, and
+    the call is denied.
+  - A tool with no labelled reads, or a sink nobody marked, can still be used by
+    an injected agent: use `require_approval` for outbound tools.
 - **Elicitation approvals depend on the client.** A client that auto-accepts
   elicitations approves everything. `terminal` and `web` approvals do not
   depend on the agent's client.
 - **The audit log is local; its hash chain shows edits, not every tampering.**
   `mcp-gateway-guard audit verify` finds an entry changed, removed or inserted, and the
   oldest entries removed (other than by rotation). It finds
-  the newest entries cut off, or the whole log rewritten, only against a hash
-  you noted earlier and kept somewhere else (`verify --expect HASH`); entries
-  after the last noted hash can still be cut off unseen. Ship the log off the
-  machine if that matters.
-- **No multi-user model.** One stdio process serves one client; over HTTP every
-  holder of the bearer token is the same principal.
+  the newest entries cut off, or the whole log rewritten, only against a signed
+  checkpoint (`audit checkpoint`, then `verify --checkpoints DIR`) or a hash you
+  noted earlier (`verify --expect HASH`); entries after the last checkpoint can
+  still be cut off unseen, and someone who deletes the log *and* every
+  checkpoint leaves only "no checkpoints" behind. Keep the signing key away from
+  the gateway's account and copy checkpoints off the machine.
+- **Identity only over HTTP, and only as good as the identity provider.** With
+  `serve.auth.oidc` each user is a principal that rules (`principals:`), rate
+  limits, labels, approvals and the audit log see; with a static `auth_token`
+  every holder is one principal, `token`; over stdio the caller is `stdio`.
+  What remains:
+  - *Revocation waits for `exp`.* There is no token introspection: a user removed
+    at the provider keeps access until their token expires (use short-lived
+    tokens), and a key removed from the JWKS keeps working until the next fetch
+    (`jwks_cache_seconds`).
+  - *Groups are what the token says.* The gateway does not look them up anywhere
+    else; whoever controls the provider's group claims controls the rules.
+  - *JWT only*: no opaque tokens, mTLS or SAML; asymmetric signatures only.
+  - *Resources and prompts are per server, not per user*: everyone who passes
+    authentication gets the same `servers:` rules.
 - **Tool-definition pinning lasts for one gateway run.** A server that serves a
   poisoned definition from the very first connection is pinned in that state;
   pinning catches *changes*, not a bad first impression. Review new servers.
@@ -87,8 +126,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
   bge-base's top-3 goes from 95.6% (35 tools) to 93.3% (50), 82.2% (200) and
   75.6% (1000); top-1 from 82.2% to 73.3%. Keyword search and a keyword +
   semantic hybrid did no better at any size, so the gateway does not use them
-  while the model is available. With hundreds of tools, give them descriptive
-  names and descriptions, or split them across gateways.
+  while the model is available. Other tool documents, BM25 blended in at
+  several weights, two-stage search (servers first) and a cross-encoder
+  reranker did not reach 90% top-3 at 1,000 tools either; the reranker was
+  worse and over ten times slower ([search-at-scale.md](search-at-scale.md)).
+  With hundreds of tools, give them descriptive names and descriptions, or
+  split them across gateways.
 - Search is English-oriented (bge-base-en-v1.5).
 - The first start loads the model (about 1 s, about 530 MiB of memory for
   bge-base on CPU). bge-small needs about 210 MiB but scored below the 90% top-3
@@ -98,10 +141,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 
 - Downstream transports: stdio and Streamable HTTP (no legacy SSE).
 - Agent-facing transports: stdio and Streamable HTTP.
-- The HTTP endpoint has no request-header timeout of its own: in the audit, 300
-  half-open (slow-loris) connections stayed open for the whole test, though
-  `/livez` and real calls kept answering. Keep it on loopback (the default) or
-  behind a reverse proxy that times out slow clients.
+- The HTTP endpoint closes a connection whose request (headers and body) has not
+  arrived whole within `serve.read_timeout_seconds` (10 s), so slow-loris clients
+  are cut off; it does not limit how many connections a client opens in that
+  time, or how fast. A flood of new connections is still bounded only by the
+  operating system. Keep the endpoint on loopback (the default), or behind a
+  reverse proxy that limits connections per client.
 - Downstream resources and prompts are proxied (allowed per server, see
   [policies.md](policies.md#resources-and-prompts)), but without approvals,
   change notifications or subscriptions; sampling and roots are not proxied.

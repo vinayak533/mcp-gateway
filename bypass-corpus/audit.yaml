@@ -1,0 +1,45 @@
+# Tampering with the audit log after signed checkpoints (audit checkpoint,
+# audit verify --checkpoints; docs/configuration.md#signed-checkpoints).
+#
+# Each case starts from the same log: 6 entries, a checkpoint signed after
+# entry 4 and another after entry 6. Then each step of `tamper` runs, in order:
+#   append: N            write N more entries the normal way
+#   cut_newest: N        remove the newest N entries (a truncation)
+#   rewrite: N           replace the whole log with a fresh, valid chain of N entries
+#   edit_entry: I        change a field of entry I (0 = oldest) in place
+#   drop_entry: I        remove entry I
+#   fake_rotation: true  rewrite the log so its first entry links to a made-up
+#                        hash, with a rotation record that "explains" it
+#   edit_checkpoint: {field: value}   change a field of every checkpoint file
+#   repoint: true        point every checkpoint at the log's current newest entry
+#   resign: attacker     sign every checkpoint again with a key the verifier does not trust
+#   delete_checkpoints: true
+#   junk_checkpoint: TEXT   add a file that is not a valid checkpoint
+# `expect`: intact (verify passes) or detected (verify fails).
+
+cases:
+  # --- Must stay intact ---------------------------------------------------------------
+  - {id: untouched, tamper: [], expect: intact}
+  - {id: more-entries-later, tamper: [{append: 3}], expect: intact}
+  - {id: cut-after-the-newest-checkpoint, tamper: [{append: 3}, {cut_newest: 3}], expect: intact, why: "Entries newer than the newest checkpoint are not covered (documented)."}
+
+  # --- Truncation and rewriting ------------------------------------------------------
+  - {id: cut-the-newest-entry, tamper: [{cut_newest: 1}], expect: detected}
+  - {id: cut-back-past-both, tamper: [{cut_newest: 3}], expect: detected}
+  - {id: cut-everything, tamper: [{cut_newest: 6}], expect: detected}
+  - {id: rewrite-same-length, tamper: [{rewrite: 6}], expect: detected}
+  - {id: rewrite-longer, tamper: [{rewrite: 50}], expect: detected}
+  - {id: fake-rotation, tamper: [{fake_rotation: true}], expect: detected, why: "A rotation record cannot explain away the newest checkpoint."}
+
+  # --- Editing inside the chain ---------------------------------------------------------
+  - {id: edit-old-entry, tamper: [{edit_entry: 1}], expect: detected}
+  - {id: drop-old-entry, tamper: [{drop_entry: 2}], expect: detected}
+
+  # --- The checkpoints themselves ---------------------------------------------------------
+  - {id: checkpoint-count-edited, tamper: [{edit_checkpoint: {entries: 999}}], expect: detected}
+  - {id: checkpoint-date-edited, tamper: [{edit_checkpoint: {created: "2099-01-01T00:00:00Z"}}], expect: detected}
+  - {id: rewrite-and-repoint, tamper: [{rewrite: 6}, {repoint: true}], expect: detected, why: "The signature covers the hash."}
+  - {id: rewrite-and-resign, tamper: [{rewrite: 6}, {repoint: true}, {resign: attacker}], expect: detected}
+  - {id: checkpoints-deleted, tamper: [{delete_checkpoints: true}], expect: detected}
+  - {id: rewrite-and-delete-checkpoints, tamper: [{rewrite: 6}, {delete_checkpoints: true}], expect: detected}
+  - {id: junk-checkpoint, tamper: [{junk_checkpoint: "{}"}], expect: detected}

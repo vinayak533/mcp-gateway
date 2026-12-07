@@ -211,7 +211,21 @@ def _parser() -> argparse.ArgumentParser:
     models.add_argument("action", choices=["download", "status"])
     _config_options(models, sub=True)
 
-    audit = commands.add_parser("audit", help="check the audit log's hash chain")
+    _audit_parser(commands)
+    _policy_parser(commands)
+    return parser
+
+
+def _template_names() -> list[str]:
+    from mcp_gateway.policy import templates  # noqa: PLC0415
+
+    return templates.names()
+
+
+def _audit_parser(commands: Any) -> None:
+    audit = commands.add_parser(
+        "audit", help="check the audit log's hash chain; signed checkpoints"
+    )
     audit_sub = audit.add_subparsers(dest="audit_command", metavar="ACTION", required=True)
     verify = audit_sub.add_parser(
         "verify",
@@ -234,17 +248,53 @@ def _parser() -> argparse.ArgumentParser:
             "which shows the newest entries were cut off or the log was rewritten"
         ),
     )
+    verify.add_argument(
+        "--checkpoints",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "a folder of signed checkpoints (audit checkpoint): check every signature, and fail "
+            "if a checkpointed entry is gone (the log was cut off or rewritten after it)"
+        ),
+    )
+    verify.add_argument(
+        "--public-key",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "the checkpoint key's .pub file (default: derived from --key or $MCP_GATEWAY_AUDIT_KEY)"
+        ),
+    )
+    verify.add_argument("--key", type=Path, metavar="FILE", help=argparse.SUPPRESS)
     verify.add_argument("--json", action="store_true", help="machine-readable output")
     _config_options(verify, sub=True)
 
-    _policy_parser(commands)
-    return parser
+    keygen = audit_sub.add_parser(
+        "keygen",
+        help="make an Ed25519 key for signing checkpoints",
+        description=(
+            "Writes a new private key to FILE and its public key to FILE.pub. Keep the private "
+            "key away from the account the gateway runs as, and never in the audit log's folder."
+        ),
+    )
+    keygen.add_argument("--out", type=Path, required=True, metavar="FILE")
+    keygen.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    _config_options(keygen, sub=True)
 
-
-def _template_names() -> list[str]:
-    from mcp_gateway.policy import templates  # noqa: PLC0415
-
-    return templates.names()
+    checkpoint = audit_sub.add_parser(
+        "checkpoint",
+        help="sign the newest entry's hash, so cutting or rewriting the log is found later",
+        description=(
+            "Verifies the chain, then signs the hash of its newest entry with an Ed25519 key and "
+            "writes the checkpoint to DIR (never the audit log's folder). audit verify "
+            "--checkpoints DIR later fails if a checkpointed entry is gone. Key: --key FILE, or "
+            "the PEM text in $MCP_GATEWAY_AUDIT_KEY."
+        ),
+    )
+    checkpoint.add_argument("--out", type=Path, required=True, metavar="DIR")
+    checkpoint.add_argument("--key", type=Path, metavar="FILE", help="the private key (PEM)")
+    checkpoint.add_argument("--audit-log", type=Path, help="default: audit.path from gateway.yaml")
+    _config_options(checkpoint, sub=True)
 
 
 def _policy_parser(commands: Any) -> None:
@@ -283,6 +333,25 @@ def _policy_parser(commands: Any) -> None:
     explain.add_argument("tool", help="<server>.<tool>")
     explain.add_argument("args", nargs="*", metavar="ARGS")
     explain.add_argument("--session", default="default", help=argparse.SUPPRESS)
+    explain.add_argument(
+        "--label",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="assume the session holds this label (repeat for more)",
+    )
+    explain.add_argument(
+        "--user",
+        metavar="ID",
+        help="call as this user (as the identity provider names them); default: stdio",
+    )
+    explain.add_argument(
+        "--group",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="the user is in this group (repeat for more; needs --user)",
+    )
     _config_options(explain, sub=True)
 
     suggest = sub.add_parser(
@@ -708,6 +777,7 @@ def _policy_test(args: argparse.Namespace) -> int:
 
 def _policy_explain(args: argparse.Namespace) -> int:
     from mcp_gateway.policy import PolicyEngine, testing  # noqa: PLC0415
+    from mcp_gateway.principal import STDIO, Principal  # noqa: PLC0415
 
     try:
         arguments = testing.parse_arguments(args.args)
@@ -715,8 +785,24 @@ def _policy_explain(args: argparse.Namespace) -> int:
         sys.stderr.write(f"mcp-gateway-guard policy explain: {exc}\n")
         return EXIT_CONFIG
     policy, source, mode = _policy_in_use(args)
-    explanation = PolicyEngine(policy).explain(args.tool, arguments, session=args.session)
-    testing.render_explanation(explanation, arguments, sys.stdout, source=source, mode=mode)
+    unknown = [name for name in args.label if name not in policy.labels]
+    if unknown:
+        sys.stderr.write(
+            f"mcp-gateway-guard policy explain: label {unknown[0]!r} is not defined by the "
+            f"policy ({', '.join(sorted(policy.labels)) or 'it defines none'})\n"
+        )
+        return EXIT_CONFIG
+    if args.group and not args.user:
+        sys.stderr.write("mcp-gateway-guard policy explain: --group needs --user\n")
+        return EXIT_CONFIG
+    caller = Principal(args.user, frozenset(args.group), "oidc") if args.user is not None else STDIO
+    engine = PolicyEngine(policy)
+    engine.labels.assume(args.session, args.label)
+    explanation = engine.explain(args.tool, arguments, session=args.session, principal=caller)
+    adds = testing.call_labels(policy, args.tool, arguments, explanation.decision)
+    testing.render_explanation(
+        explanation, arguments, sys.stdout, source=source, mode=mode, adds=adds, caller=caller
+    )
     return EXIT_OK
 
 
@@ -828,18 +914,50 @@ def _policy_main(args: argparse.Namespace) -> int:
 
 
 def _audit_main(args: argparse.Namespace) -> int:
-    import json  # noqa: PLC0415
-
-    from mcp_gateway import audit  # noqa: PLC0415
+    from mcp_gateway import checkpoint  # noqa: PLC0415
 
     configure_logging(getattr(args, "log_level", None) or "WARNING")
+    name = f"mcp-gateway-guard audit {args.audit_command}"
     path = args.audit_log
     if path is None:
         try:
             path = _load(args).gateway.audit.path
         except ConfigError as exc:
-            sys.stderr.write(f"mcp-gateway-guard audit verify: {exc}\n")
+            sys.stderr.write(f"{name}: {exc}\n")
             return EXIT_CONFIG
+    try:
+        if args.audit_command == "keygen":
+            public = checkpoint.generate_key(args.out, path)
+            sys.stdout.write(f"private key: {args.out}\npublic key:  {public}\n")
+            return EXIT_OK
+        if args.audit_command == "checkpoint":
+            return _audit_checkpoint(args, path)
+        return _audit_verify(args, path)
+    except checkpoint.CheckpointError as exc:
+        sys.stderr.write(f"{name}: {exc}\n")
+        return EXIT_CONFIG
+
+
+def _audit_checkpoint(args: argparse.Namespace, path: Path) -> int:
+    from mcp_gateway import audit, checkpoint  # noqa: PLC0415
+
+    key = checkpoint.signing_key(args.key, path)
+    report = audit.verify_chain(path)
+    if not report.files:
+        sys.stderr.write(f"mcp-gateway-guard audit checkpoint: no audit log at {path}\n")
+        return EXIT_UNHEALTHY
+    written = checkpoint.write_checkpoint(report, key, args.out, path)
+    sys.stdout.write(
+        f"checkpoint written: {written}\n{report.entries} entries, last hash {report.last_hash}\n"
+    )
+    return EXIT_OK
+
+
+def _audit_verify(args: argparse.Namespace, path: Path) -> int:  # noqa: PLR0912
+    import json  # noqa: PLC0415
+
+    from mcp_gateway import audit, checkpoint  # noqa: PLC0415
+
     bad = [h for h in args.expect if not audit.is_entry_hash(h.strip().lower())]
     if bad:
         sys.stderr.write(
@@ -847,14 +965,23 @@ def _audit_main(args: argparse.Namespace) -> int:
             f"not {bad[0]!r}\n"
         )
         return EXIT_CONFIG
-    report = audit.verify_chain(path, expect=args.expect)
+    found: checkpoint.CheckpointReport | None = None
+    if args.checkpoints is not None:
+        public = checkpoint.verify_key(args.public_key, args.key, path)
+        found = checkpoint.read_checkpoints(args.checkpoints, public)
+        report = checkpoint.check_log(path, found, expect=args.expect)
+    else:
+        report = audit.verify_chain(path, expect=args.expect)
     if not report.files:
         sys.stderr.write(f"mcp-gateway-guard audit verify: no audit log at {path}\n")
         return EXIT_UNHEALTHY
+    signed = [c.hash for c in found.checkpoints] if found is not None else []
     if args.json:
         json.dump(
             {
                 "ok": report.ok,
+                "checkpoints": len(signed),
+                "checkpoints_missing": [h for h in signed if h in report.expected_missing],
                 "files": [str(f) for f in report.files],
                 "entries": report.entries,
                 "unchained": report.unchained,
@@ -884,12 +1011,19 @@ def _audit_main(args: argparse.Namespace) -> int:
         out.write(f"FAIL: {problem}\n")
     if report.ok:
         out.write(f"OK: the chain is intact. Last hash: {report.last_hash}\n")
-        if report.expected_found:
+        if found is not None:
+            out.write(
+                f"{len(found.checkpoints)} signed checkpoint(s) verified; entries newer than "
+                "the last one are covered by the chain only.\n"
+            )
+        elif report.expected_found:
             out.write(f"{len(report.expected_found)} noted hash(es) found.\n")
-        out.write(
-            "(The chain alone cannot show that the newest entries were removed: keep the "
-            "last hash somewhere else and pass it to --expect later.)\n"
-        )
+        else:
+            out.write(
+                "(The chain alone cannot show that the newest entries were removed: sign "
+                "checkpoints with audit checkpoint, or keep the last hash somewhere else and "
+                "pass it to --expect later.)\n"
+            )
         return EXIT_OK
     return EXIT_UNHEALTHY
 

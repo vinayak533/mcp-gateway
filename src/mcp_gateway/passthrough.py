@@ -61,7 +61,9 @@ from mcp_gateway.downstream import (
     qualify,
 )
 from mcp_gateway.logging_setup import correlation_id
+from mcp_gateway.policy.labels import expiries, resource_hits
 from mcp_gateway.policy.models import PromptPolicy, ResourcePolicy
+from mcp_gateway.principal import STDIO, Principal
 from mcp_gateway.results import ResultPolicy, process_result
 from mcp_gateway.safe_regex import RegexTimeoutError, fullmatch
 from mcp_gateway.sanitize import clean_text, find_injection
@@ -298,22 +300,72 @@ class Passthrough:
         return out
 
     # -- reading ------------------------------------------------------------ #
-    async def read_resource(self, uri: str, session: str) -> mcp_types.ReadResourceResult:
+    async def read_resource(
+        self,
+        uri: str,
+        session: str,
+        scope: str | None = None,
+        *,
+        principal: Principal | None = STDIO,
+    ) -> mcp_types.ReadResourceResult:
+        """``scope`` is whose information-flow labels a read adds (default: ``session``).
+
+        ``principal=None`` (an HTTP request no authentication vouched for) is refused.
+        """
         parsed = split_gateway_uri(uri)
         server_name, inner = parsed if parsed is not None else ("", "")
         record: dict[str, Any] = {"session": session, "uri": uri[:MAX_URI_CHARS]}
         if server_name:
             record["server"] = server_name
+        label_scope = session if scope is None else scope
 
         async def run(cid: str) -> mcp_types.ReadResourceResult:
+            _authenticated(principal)
             if parsed is None or not _uri_ok(inner):
                 raise PassthroughError(
                     f"Unknown resource {uri[:200]!r}: gateway resource URIs look like "
                     f"{SCHEME}<server>/<uri>; list resources to see them."
                 )
             server = await self._server(server_name, "resources")
-            await self._decide(server_name, "resources", inner, record)
-            raw = await self._downstream(server.read_resource(inner))
+            # Worked out before anything is read: a failure here means nothing is read.
+            hits = resource_hits(self._gw.policy.engine.config, server_name, inner)
+            labels = self._gw.policy.labels
+            if hits and not labels.admits(label_scope):
+                record["status"] = "denied"
+                raise PassthroughError(
+                    "Denied: this resource is labelled data, and the gateway cannot record "
+                    "labels for another session (its label store is full)."
+                )
+
+            def add_labels() -> None:
+                record["labels_added"] = labels.add(
+                    label_scope,
+                    hits,
+                    tool=None,
+                    correlation_id=cid,
+                    expires=expiries(self._gw.policy.engine.config),
+                )
+
+            try:
+                await self._decide(server_name, "resources", inner, record)
+            except PassthroughError:
+                if hits and record.get("status") == "dry_run" and record["decision"] == "allow":
+                    add_labels()  # as if read, so later verdicts match enforce mode
+                raise
+
+            async def read() -> mcp_types.ReadResourceResult:
+                try:
+                    return await server.read_resource(inner)
+                except (ServerUnavailableError, DownstreamTimeoutError):
+                    raise  # nothing from the server reaches the agent
+                except DownstreamError:
+                    if hits:
+                        add_labels()  # its error message does
+                    raise
+
+            raw = await self._downstream(read())
+            if hits:
+                add_labels()
             blocks: list[mcp_types.ContentBlock] = [
                 mcp_types.EmbeddedResource(type="resource", resource=c) for c in raw.contents
             ]
@@ -337,7 +389,12 @@ class Passthrough:
         return await self._audited("resource", record, run)
 
     async def get_prompt(
-        self, name: str, arguments: Mapping[str, Any] | None, session: str
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None,
+        session: str,
+        *,
+        principal: Principal | None = STDIO,
     ) -> mcp_types.GetPromptResult:
         server_name, sep, prompt = name.partition(".")
         record: dict[str, Any] = {"session": session, "prompt": name[:MAX_NAME_CHARS]}
@@ -345,6 +402,7 @@ class Passthrough:
             record["server"] = server_name
 
         async def run(cid: str) -> mcp_types.GetPromptResult:
+            _authenticated(principal)
             if not sep or not server_name or not prompt or len(name) > MAX_NAME_CHARS:
                 raise PassthroughError(
                     f"Unknown prompt {name[:200]!r}: gateway prompt names look like "
@@ -549,3 +607,8 @@ def _prompt_arguments(arguments: object) -> dict[str, str]:
             raise PassthroughError("a prompt argument is too long")
         out[key] = value
     return out
+
+
+def _authenticated(principal: Principal | None) -> None:
+    if principal is None:  # fail closed: only a wiring bug gets here
+        raise PassthroughError("Refused: the request is not authenticated.", INTERNAL_ERROR)

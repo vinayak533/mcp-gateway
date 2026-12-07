@@ -8,17 +8,26 @@ rejected and the previous policy stays in force; check with `mcp-gateway-guard -
 
 ## How a decision is made
 
-1. **Find the rule** for `<server>.<tool>`: an exact `tool:` match, else the
-   server's wildcard `<server>.*`. No rule: **deny** (`rule: default`).
+1. **Find the rule** for `<server>.<tool>`: the exact `tool:` rules, else the
+   server's wildcard `<server>.*` rules. No rule: **deny** (`rule: default`).
+   Among the rules of that pattern, the first whose `principals:` matches the
+   caller applies, in file order; if none does, **deny** (`rule: default`, check
+   `principals`). A narrower pattern never falls through to a broader one
+   ([below](#rules-for-some-callers-principals)).
 2. A rule with `decision: deny` denies.
 3. Every constraint on the rule must pass, in this order: `arguments`, `sql`,
    `paths`. The first failure **denies** and is reported.
-4. `rate_limit` is checked last (denied calls do not use up the budget).
-5. Otherwise the rule's `decision` applies: `allow`, or `require_approval`
+4. **Labels**: if the session holds a label the rule lists in `blocked_after`,
+   **deny**, naming the earlier read ([below](#information-flow-labels)).
+5. `rate_limit` is checked last (denied calls do not use up the budget).
+6. Otherwise the rule's `decision` applies: `allow`, or `require_approval`
    (a person must approve each call, see [configuration.md](configuration.md#approval)).
+   A label the rule lists in `approval_after` turns `allow` into
+   `require_approval`.
 
 Each decision records the rule (`tool:` pattern) and the check that decided
-it (`decision`, `arguments.<name>`, `sql`, `paths[i]`, `rate_limit`); both
+it (`decision`, `arguments.<name>`, `sql`, `paths[i]`, `labels.<label>`,
+`rate_limit`); both
 appear in the error the agent sees and in the audit log.
 
 Tools that no call could get through are also hidden from `search_tools`, so the
@@ -48,6 +57,9 @@ servers:                 # optional: facts every rule for one server shares
 
 rules:
   - tool: server.tool    # or server.*
+    principals:          # optional: only these callers (HTTP with serve.auth.oidc)
+      users: [alice@example.com]
+      groups: [data-team]
     decision: allow      # allow | deny | require_approval
     reason: Shown in denials and approval prompts.
     arguments:           # optional, per argument name
@@ -83,8 +95,9 @@ rules:
       injection: strip   # flag | strip | block
 ```
 
-A `deny` rule cannot have constraints (they would never run). One rule per
-`tool:` value; one sql/path rule per argument.
+A `deny` rule cannot have constraints (they would never run). One sql/path
+rule per argument. Several rules may share a `tool:` value only when they differ
+in `principals:`; the one without `principals:` (if any) comes last.
 
 **SQL dialect.** Each server's SQL is parsed in one dialect. Pin it under
 `servers:` (`servers: {db: {sql_dialect: postgres}}`), or state it on one of the
@@ -92,6 +105,57 @@ server's `sql` rules and the server's other SQL rules share it. A policy whose
 SQL rules have **no** dialect, or two different ones for one server, does not
 load: guessing a dialect is how a parser reads a query differently from the
 database.
+
+## Rules for some callers (`principals`)
+
+With [`serve.auth.oidc`](configuration.md#serveauthoidc-one-principal-per-user)
+each HTTP request is made by a named user with groups, from their identity
+provider's token. A rule with `principals:` applies only to them:
+
+```yaml
+rules:
+  - tool: db.query
+    principals: {groups: [data-team]}
+    decision: allow
+    sql: {argument: sql, allowed_statements: [select], dialect: postgres}
+  - tool: db.query
+    principals: {users: [bob@example.com]}
+    decision: require_approval
+  - tool: db.*
+    decision: allow      # every other db tool, for everyone
+```
+
+- A rule matches a caller whose id is in `users` or who is in any of `groups`.
+  Names are exact and case-sensitive; patterns (`*`, `?`, `[`) are refused, so a
+  group name never matches more than it says.
+- Rules sharing a `tool:` value are tried in file order. A rule without
+  `principals:` matches everyone, so it must come last; two rules with the same
+  `principals:` do not load.
+- **No fall-through.** Above, `carol@example.com` (group `sales`) calling
+  `db.query` is denied: rules for `db.query` exist and none is hers, and the
+  `db.*` rule is not consulted. Otherwise a rule meant to give one group a tool
+  would hand it to everyone else through the wildcard.
+- Over stdio the caller is `stdio`, with a static `auth_token` it is `token`;
+  neither has groups. A `principals:` rule applies to them only if it names that
+  id in `users`.
+- `search_tools` hides from each caller the tools no rule could allow them.
+- Each rule has its own `rate_limit` budget: the data team's calls never use up
+  the catch-all rule's.
+- Labels belong to the caller: with OIDC each user carries their own
+  ([below](#information-flow-labels)).
+
+```text
+$ mcp-gateway-guard policy explain db.query sql="SELECT 1" --user carol@example.com --group sales
+caller     carol@example.com (groups: sales)
+tool       db.query
+arguments  {"sql": "SELECT 1"}
+rule       2 rule(s) for 'db.query', but none applies to carol@example.com (groups: sales) (rules never fall through to a broader pattern), so the default applies
+checks
+  (none: no rule matched)
+verdict    DENY
+decided by rule 'default', check principals
+reason     no policy rule for 'db.query' applies to carol@example.com (groups: sales) (default deny)
+```
 
 ## What the SQL rule rejects
 
@@ -254,6 +318,80 @@ Results that should never reach the model unmasked:
   result: {redact: [pii], injection: block, max_bytes: 32768}
 ```
 
+## Information-flow labels
+
+An allowed tool that sends data out (chat, email, HTTP) is how a secret leaves
+once an injected agent has read it. Labels stop the second half: a call that
+reads a **source** puts a label on the session, and a rule can refuse its tool
+to any session holding that label.
+
+```yaml
+servers:
+  db: {sql_dialect: postgres}
+labels:
+  secret:
+    description: credentials and keys
+    sources:
+      - tool: files.read_file
+        paths: {argument: path, names: [".env", ".env.*", "*.pem", "secrets"]}
+      - tool: db.query
+        sql: {tables: [users, payments]}
+      - resource: vault                       # any resources/read of server `vault`
+  customer:
+    sources:
+      - tool: crm.*                           # every successful crm call
+    expires_after_seconds: 3600               # optional; default: until the gateway stops
+rules:
+  - {tool: files.read_file, decision: allow, paths: [{argument: path, allowed_dirs: [~/project]}]}
+  - {tool: slack.post_message, decision: allow, blocked_after: [secret, customer]}
+  - {tool: web.fetch, decision: allow, approval_after: [secret]}
+```
+
+After `files.read_file` reads `.env`, `slack.post_message` is denied with:
+
+```
+Denied by the gateway policy (rule 'slack.post_message', check labels.secret):
+this session read '.env' with files.read_file at 10:42:07 UTC (label 'secret'),
+so slack.post_message is blocked for the rest of this session. slack.post_message
+was not run. Do not retry the same call; tell the user it was blocked.
+```
+
+and `web.fetch` needs approval, with the read shown in the prompt.
+
+| Source field | Labels the call when |
+| --- | --- |
+| `paths: {argument, names, relative_to?}` | any file or folder name on the way to the file matches one of `names` (`fnmatch`, ignoring case), read as written, in NFKC form, without trailing dots or spaces or a `:stream` suffix, and as the real path after symlinks and junctions. `argument` may hold one path or a list. `relative_to` defaults to the base folder of the rule's path check on the same argument |
+| `sql: {tables, argument?, dialect?}` | the statement touches any listed table (joins, subqueries and CTEs included; views are not expanded). The dialect comes from `servers:` |
+| `resource: <server>` (`uris: [regex]` optional) | a `resources/read` of that server (of a matching URI) |
+| `tool` only | every call to the tool |
+
+**When the matcher cannot decide, the label is added**: an argument that is not
+a string or list of strings, a missing argument, a path with a hidden or
+control character or one the OS cannot resolve, SQL that does not parse.
+
+**When a label is added:** after the call ran and any of its text reached the
+agent (a result, a tool error, a withheld result, a server's error message), and
+before that text is returned. A denied, timed-out or unreachable call adds
+nothing. In `dry-run` a would-be call adds its labels as if it ran.
+
+**Scope.** Over stdio, one gateway process is one session. Over HTTP, labels
+belong to the principal (today: everyone with the bearer token), not to the
+`mcp-session-id`, so reconnecting does not shed them. Labels survive a policy
+reload; they are lost when the gateway restarts.
+
+**Load checks.** A rule naming an undefined label, and a label no rule names,
+are load errors: both would block nothing. A reload that removes a label some
+session still holds is logged (`labels_orphaned` in the `policy.reload`
+audit entry).
+
+**Audit.** A source call's entry has `labels_added`; a denial has `label` and
+`label_source` (the read behind it); an approval has `labels_held`.
+
+`policy test` cases can set `after:` (calls made earlier in the session) or
+`labels:` (labels held) and check `adds:`; `policy explain --label secret`
+shows the verdict for a session holding the label. What labels do not cover:
+[limitations.md](limitations.md). Design: [design/taint.md](design/taint.md).
+
 ## Results
 
 After a tool runs, its result is cleaned (terminal escapes, hidden characters),
@@ -385,6 +523,12 @@ tests:
     repeat: 31                    # make the call 31 times; check the last verdict
     expect: deny
     check: rate_limit
+  - name: only the data team queries
+    tool: db.query
+    arguments: {sql: SELECT 1}
+    principal: {user: carol@example.com, groups: [sales]}   # default: stdio
+    expect: deny
+    check: principals
 ```
 
 Every case starts with a fresh rate limiter, so cases never affect each other.
@@ -410,8 +554,10 @@ reason     DELETE statements are not allowed (allowed: select)
 ```
 
 Arguments are one JSON object or `key=value` pairs (`limit=5` is a number,
-`path=a b.txt` a string). The explanation comes from the same code that
-decides real calls, so it cannot disagree with the gateway.
+`path=a b.txt` a string). `--user ID` and `--group NAME` (repeatable) explain the
+call as that OIDC caller; without them the caller is `stdio`. The explanation
+comes from the same code that decides real calls, so it cannot disagree with
+the gateway.
 
 ### `policy suggest`
 

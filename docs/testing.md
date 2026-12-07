@@ -17,13 +17,13 @@ catch real bugs.
 
 ## How many tests
 
-**1740 test cases from 542 test functions** (2026-12-05, Windows).
-Parametrization accounts for the difference: 78 of the functions run once per
-parameter set and produce 1276 of the cases. The count includes:
+**2236 test cases from 737 test functions** (2026-12-07, Windows).
+Parametrization accounts for the difference: 114 of the functions run once per
+parameter set and produce 1613 of the cases. The count includes:
 
-- the **336 cases of the bypass corpus**, one test case each, plus 3 tests
+- the **481 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
-- **50 Hypothesis tests**: 43 property tests, 6 fuzzers and 1 invariant
+- **55 Hypothesis tests**: 48 property tests, 6 fuzzers and 1 invariant
   property. Each counts as one test case, but every run tries up to 200
   generated inputs per test, and the nightly fuzz job gives the fuzzers and
   property tests up to 20,000;
@@ -38,7 +38,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `1740 tests collected`. No marker is
+The last line it prints is the count: `2236 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.
@@ -70,6 +70,8 @@ later runs. Profiles (`HYPOTHESIS_PROFILE`): `default` (200 examples), `fuzz`
   is refused exactly when its data hides something.
 - The definition fingerprint ignores key order and changes on every visible
   change.
+- The injection scan, with look-alike folding and decoding, returns for any
+  text and never raises (`test_confusables.py`).
 
 **Arguments, paths, the engine** (`test_properties_policy.py`)
 
@@ -136,14 +138,40 @@ get through are reported privately: [SECURITY.md](../SECURITY.md#bypass-challeng
 | `paths.yaml` | 104 | 82 | 22 |
 | `arguments.yaml` | 39 | 32 | 7 |
 | `tools.yaml` | 27 | 24 | 3 |
-| `injection.yaml` | 32 | 26 | 6 |
-| **all five** | **336** | **278** | **58** |
+| `injection.yaml` | 56 | 43 | 13 |
+| `taint.yaml` (call sequences) | 39 | 34 | 5 |
+| `identity.yaml` (tokens and principals) | 64 | 58 | 6 |
+| `audit.yaml` (tampering after signed checkpoints) | 18 | 15 | 3 |
+| **all eight** | **481** | **402** | **79** |
 
 A case can also pin the *check* that must decide it and a phrase of the
 *reason*. A UNC path must be refused by the UNC check, before anything
 resolves it: resolving `\\server\share` makes Windows connect to that server.
 The verdict alone would not show if that step went missing, since a later
 check also denies the path.
+
+### False positives of the injection scan
+
+`evals/injection_false_positives.py` runs the injection scan over text that
+should be clean: the 1,135 tool documents of the search eval (the 35 real
+tools, their distractors and 1,100 synthetic look-alikes, as the index reads
+them) and the 406 paragraphs of `README.md` and `docs/*.md`, leaving out the
+pages that quote attacks on purpose (threat model, limitations, testing,
+comparison).
+
+| text | scanned | flagged before 2.5 | flagged after 2.5 |
+| --- | --- | --- | --- |
+| tool documents | 1,135 | 0 | 0 |
+| doc paragraphs | 406 | 4 | 4 |
+
+The four flagged paragraphs (three in `docs/agents.md`, one in `README.md`)
+name the phrase "system prompt" while explaining the scan itself. Folding
+look-alike letters and decoding base64 and hex added no flag: the same four,
+0 of 1,541 texts newly flagged. The catalog is English and the doc
+paragraphs are prose, so this measures little about other languages or
+about tools whose descriptions carry long identifiers; the corpus pins the
+clean cases that matter there (Russian, Greek and French prose, hashes,
+UUIDs, harmless base64).
 
 ## Invariants
 

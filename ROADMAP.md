@@ -150,7 +150,7 @@ Not for the agent.
 
 Each task here removes or narrows a bullet in `docs/limitations.md`.
 
-### [ ] 2.1 Information-flow control (taint tracking)
+### [x] 2.1 Information-flow control (taint tracking)
 
 **The signature feature.** Today, "allowed tools can still leak data": an
 injected agent can read a secret with one allowed tool and send it out with
@@ -202,7 +202,7 @@ Step 2, implement:
 denied with a message naming the earlier read, and `docs/limitations.md`
 describes the narrower remaining gap.
 
-### [ ] 2.2 HTTP hardening against slow clients
+### [x] 2.2 HTTP hardening against slow clients
 
 `docs/limitations.md` records 300 half-open connections staying open. The HTTP
 server is uvicorn, configured in `src/mcp_gateway/server.py` (search for
@@ -219,7 +219,7 @@ server is uvicorn, configured in `src/mcp_gateway/server.py` (search for
 **Done when:** half-open connections are closed within the configured time,
 and the limitation bullet is removed or rewritten.
 
-### [ ] 2.3 Multi-user identity over HTTP
+### [x] 2.3 Multi-user identity over HTTP
 
 Today every holder of the bearer token is the same principal. Companies need
 per-person policies and audit.
@@ -240,7 +240,7 @@ per-person policies and audit.
 **Done when:** two users with different groups get different verdicts for
 the same call, and both appear by name in the audit log.
 
-### [ ] 2.4 Tamper-evident audit beyond the local file
+### [x] 2.4 Tamper-evident audit beyond the local file
 
 The local hash chain cannot detect the newest entries being cut off or the
 whole log rewritten.
@@ -257,7 +257,7 @@ whole log rewritten.
 **Done when:** truncating or rewriting the log after a checkpoint is detected
 by `audit verify`, with tests for both.
 
-### [ ] 2.5 Stronger injection detection
+### [x] 2.5 Stronger injection detection
 
 Detection misses look-alike letters from other alphabets and encodings such as
 base64 (see `docs/limitations.md`). The code is in
@@ -276,7 +276,13 @@ base64 (see `docs/limitations.md`). The code is in
 the existing tool catalog is reported in `docs/`, and the limitation bullet
 is updated.
 
-### [ ] 2.6 Search that holds up at 1,000 tools
+Done: TR39 skeletons computed in `confusables.py` from a vendored,
+checksummed `confusables.txt` (Unicode 18.0.0), base64/hex decoding two
+layers deep within a budget, 24 new corpus cases, false positives in
+`docs/testing.md` (0 of 1,135 tool documents). The optional classifier was
+not added.
+
+### [x] 2.6 Search that holds up at 1,000 tools
 
 Top-3 accuracy drops from 95.6% (35 tools) to 75.6% (1,000).
 
@@ -291,6 +297,11 @@ Top-3 accuracy drops from 95.6% (35 tools) to 75.6% (1,000).
 **Done when:** top-3 accuracy at 1,000 tools is at least 90% with p50
 `search_tools` latency under 50 ms on CPU, or the doc explains why not and
 what was tried.
+
+Done by the second route: 90% was **not** reached. `docs/search-at-scale.md`
+reports each change on a held-out half of the queries (best: 86.4% top-3,
+one query above today's 81.8%, within noise) and why; p50 stays at 21 ms.
+Nothing was kept. The multilingual option was not tried.
 
 ### [ ] 2.7 Stretch: protocol coverage
 
@@ -396,5 +407,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 0 / 7 |
+| 2. Security and scale | 2.1-2.7 | 6 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |
