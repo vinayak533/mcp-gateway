@@ -1191,6 +1191,159 @@ STRIPE = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# gitlab: GitLab's own MCP server (https://<gitlab>/api/v4/mcp)
+# --------------------------------------------------------------------------- #
+# The tool names are in the "Tools by toolset" table of the source page (GitLab
+# docs 19.7), read on 2026-12-07. The page lists tools per toolset without a
+# description each, so reads and writes are told apart by the toolset text and
+# GitLab's naming (get_/list_ read; save_/add_/create_ and the verbs write).
+_GITLAB_SOURCE = "https://docs.gitlab.com/user/model_context_protocol/mcp_server_tools/"
+_GITLAB_READS = (
+    "get_mcp_server_version",
+    "get_project",
+    "get_user",
+    "get_group",
+    "list_groups",
+    "list_projects",
+    "list_project_members",
+    "list_todos",
+    "list_user_events",
+    "list_milestones",
+    "search",
+    "search_labels",
+    "semantic_search",
+    "get_pages_content",
+    "get_merge_request",
+    "list_merge_requests",
+    "get_merge_request_commits",
+    "get_merge_request_diffs",
+    "get_merge_request_pipelines",
+    "get_merge_request_conflicts",
+    "get_merge_request_notes",
+    "get_work_item",
+    "get_workitem_notes",
+    "get_work_item_types",
+    "get_saved_view_work_items",
+    "list_work_item_saved_views",
+    "list_work_items",
+    "get_issue",
+    "list_branches",
+    "get_repository_file",
+    "list_repository_tree",
+    "get_commit",
+    "list_commits",
+    "list_releases",
+    "list_tags",
+    "get_pipeline",
+    "get_pipeline_jobs",
+    "get_job",
+    "get_artifact_file",
+    "list_pipelines",
+    "list_pipeline_schedules",
+    "validate_ci_file",
+    "list_duo_agents_and_flows",
+    "list_duo_sessions",
+    "get_duo_session",
+    "list_wiki_pages",
+    "get_wiki_page",
+    "list_vulnerabilities",
+    "get_vulnerability",
+    "query_graph",
+    "get_orbit_context",
+)
+_GITLAB_WRITES = (
+    ("save_project", "Creates or changes a project."),
+    ("save_note", "Comments as you."),
+    ("save_todo", "Changes your to-do items."),
+    ("save_merge_request", "Creates or changes a merge request."),
+    ("save_merge_request_review", "Reviews a merge request as you."),
+    ("accept_merge_request", "Merges a merge request."),
+    ("apply_suggestion", "Commits a suggested change."),
+    ("save_work_item", "Creates or changes a work item."),
+    ("link_work_items", "Links work items."),
+    ("create_issue", "Creates an issue."),
+    ("add_branch", "Creates a branch."),
+    ("add_commit", "Pushes a commit."),
+    ("fork_repository", "Forks a project."),
+    ("save_pipeline", "Runs or changes a pipeline."),
+    ("save_pipeline_job", "Plays a manual job, which can be a deploy."),
+    ("manage_pipeline", "Retries, cancels or renames a pipeline."),
+    ("start_duo_session", "Starts a GitLab Duo agent session."),
+    ("send_duo_session_input", "Sends a GitLab Duo agent session input."),
+    ("save_vulnerability", "Changes a vulnerability, such as dismissing it."),
+    ("attach_scan_profile", "Attaches a security scan profile."),
+)
+
+
+def _gitlab_rules() -> str:
+    out = [
+        "  # gitlab template: reads run (rate-limited); every write (comments, merge",
+        "  # requests, merges, commits, branches, pipelines, Duo sessions, security",
+        "  # findings) needs a person's yes. Deleting a pipeline is denied: it",
+        "  # removes the pipeline's jobs and logs for good. Orbit has one tool per",
+        "  # command; the two the docs name run, the rest fall to the catch-all.",
+    ]
+    for tool in _GITLAB_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 120, per_seconds: 60}",
+        ]
+    for tool, reason in _GITLAB_WRITES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            f"    reason: {reason}",
+        ]
+    out += [
+        "  - tool: <<server>>.delete_pipeline",
+        "    decision: deny",
+        "    reason: Deletes a pipeline with its jobs and logs; cannot be undone.",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the gitlab template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+GITLAB = Template(
+    name="gitlab",
+    title="GitLab, read freely and approve writes",
+    description=(
+        "GitLab's MCP server (/api/v4/mcp): reads run (rate-limited); every write, merges "
+        "and manual jobs included, needs approval; deleting a pipeline is denied."
+    ),
+    match=("/api/v4/mcp",),
+    source=_GITLAB_SOURCE,
+    rules=_sourced(_GITLAB_SOURCE, "GitLab's MCP server docs (GitLab 19.7)", _gitlab_rules()),
+    # The rules check tool names only, so the samples leave arguments out rather
+    # than guess the server's parameter names.
+    samples="""\
+- name: read a file
+  tool: <<server>>.get_repository_file
+  expect: allow
+- name: list merge requests
+  tool: <<server>>.list_merge_requests
+  expect: allow
+- name: merge a merge request
+  tool: <<server>>.accept_merge_request
+  expect: require_approval
+  rule: <<server>>.accept_merge_request
+- name: play a manual deploy job
+  tool: <<server>>.save_pipeline_job
+  expect: require_approval
+- name: delete a pipeline
+  tool: <<server>>.delete_pipeline
+  expect: deny
+  rule: <<server>>.delete_pipeline
+- name: an Orbit command the docs do not name
+  tool: <<server>>.run_orbit_command
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -1205,6 +1358,7 @@ TEMPLATES: dict[str, Template] = {
         PLAYWRIGHT,
         NOTION,
         STRIPE,
+        GITLAB,
     )
 }
 
