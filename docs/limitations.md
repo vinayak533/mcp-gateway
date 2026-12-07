@@ -160,6 +160,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - The Helm chart runs one replica (`Recreate`): approvals, rate limits and the
   audit log live in one process, so there is no high availability; a restart
   drops pending approvals. Its kind install test runs in CI only.
+- Team mode (`approval.web.team`) keeps pending approvals in the gateway's
+  memory (a restart denies them) and reads the audit log from the local file
+  (the newest 1 MiB of the current file, not rotated ones). It does no TLS
+  itself, and there is no login flow: admins paste a bearer token, which the
+  page keeps in the tab's `sessionStorage`, where script in the page's origin
+  could read it (the page's CSP allows only its own script).
 - The agent framework examples (`examples/agents/`) are run by hand, not in
   CI, and only their `--fake` paths have been run; a real model needs
   `OPENAI_API_KEY`. The Python clients (OpenAI Agents SDK, LlamaIndex, CrewAI)

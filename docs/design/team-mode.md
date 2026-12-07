@@ -173,4 +173,12 @@ reachable from the network, and bearer tokens cross it: put TLS in front), and
 
 ## Implementation notes
 
-(Filled in after the code.)
+- The page's API uses its own `OidcVerifier`, built from the same
+  `serve.auth.oidc` settings as the MCP endpoint's, so the two keep separate
+  key caches (each fetches the JWKS once).
+- `/api/audit` also filters on `decision`, and filters on `status` (the
+  outcome field of a `call` entry) rather than `outcome`.
+- The single-user page also moved from `script-src 'unsafe-inline'` to its
+  script's hash.
+- `/status` gained `policy_reload` (`at`, `ok`, `message`), which the page
+  shows.

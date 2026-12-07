@@ -9,6 +9,15 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Team mode for the approval page, `approval.web.team`: with OIDC identity,
+  named admins (users or groups) decide other people's calls from their own
+  browser with their bearer token, and the call's audit entry names both
+  (`principal` and the new `decided_by`). A decision is bound to the call's
+  fingerprint and taken once; it must be a same-origin JSON POST (CSRF). The
+  page also shows the newest audit entries with filters, the audit chain's
+  verification and the policy's last reload. Loopback by default;
+  `allow_remote` binds elsewhere with a warning; `separate_approver` stops
+  anyone deciding their own call. Design: `docs/design/team-mode.md`.
 - Agent framework examples, `examples/agents/`: the OpenAI Agents SDK,
   LlamaIndex, CrewAI (Python) and the Vercel AI SDK (TypeScript), each over
   stdio and Streamable HTTP, reporting a denial and waiting for an approval (on

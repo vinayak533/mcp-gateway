@@ -20,11 +20,11 @@ catch real bugs.
 
 ## How many tests
 
-**2386 test cases from 799 test functions** (2026-12-07, Windows).
+**2454 test cases from 820 test functions** (2026-12-07, Windows).
 Parametrization accounts for the difference: 122 of the functions run once per
-parameter set and produce 1714 of the cases. The count includes:
+parameter set and produce 1763 of the cases. The count includes:
 
-- the **481 cases of the bypass corpus**, one test case each, plus 3 tests
+- the **519 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
 - **55 Hypothesis tests**: 48 property tests, 6 fuzzers and 1 invariant
   property. Each counts as one test case, but every run tries up to 200
@@ -41,7 +41,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `2386 tests collected`. No marker is
+The last line it prints is the count: `2454 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.
@@ -145,7 +145,8 @@ get through are reported privately: [SECURITY.md](../SECURITY.md#bypass-challeng
 | `taint.yaml` (call sequences) | 39 | 34 | 5 |
 | `identity.yaml` (tokens and principals) | 64 | 58 | 6 |
 | `audit.yaml` (tampering after signed checkpoints) | 18 | 15 | 3 |
-| **all eight** | **481** | **402** | **79** |
+| `approvals.yaml` (the team-mode approval page) | 38 | 34 | 4 |
+| **all nine** | **519** | **436** | **83** |
 
 A case can also pin the *check* that must decide it and a phrase of the
 *reason*. A UNC path must be refused by the UNC check, before anything

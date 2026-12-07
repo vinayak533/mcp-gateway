@@ -402,7 +402,7 @@ SDK). Each `--fake` path was run over stdio and HTTP against the example
 servers, with a denial and an approval (and a refused approval); the
 real-model paths need `OPENAI_API_KEY` and were not run.
 
-### [ ] 3.5 Team mode: approvals queue and audit viewer
+### [x] 3.5 Team mode: approvals queue and audit viewer
 
 Needs 2.3 (identity) first.
 
@@ -416,6 +416,11 @@ Needs 2.3 (identity) first.
 
 **Done when:** an admin can approve another user's call from the page, and
 the audit entry names both people.
+
+Done: `approval.web.team` ([design](docs/design/team-mode.md)).
+`tests/test_team_mode.py` runs the Done-when end to end over HTTP with OIDC
+(bob's call, alice approves from the page, the entry has `principal` and
+`decided_by`); `bypass-corpus/approvals.yaml` holds 38 attack and allow cases.
 
 ### [ ] 3.6 Stretch: VS Code extension
 
@@ -432,4 +437,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 4 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 5 / 6 |
