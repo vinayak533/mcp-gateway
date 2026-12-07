@@ -383,7 +383,7 @@ kubeconform ran locally (Helm 4.3.3, kubeconform 0.8.0); the kind job has not
 run, since the machine it was written on has no Docker or kind. The smoke
 script was run against a local HTTP gateway.
 
-### [ ] 3.4 Agent framework examples
+### [x] 3.4 Agent framework examples
 
 `docs/agents.md` covers Claude Code, Claude Desktop and LangGraph.
 
@@ -396,6 +396,11 @@ script was run against a local HTTP gateway.
 
 **Done when:** each example runs against the example servers with the
 commands in its README.
+
+Done: `examples/agents/` (OpenAI Agents SDK, LlamaIndex, CrewAI, Vercel AI
+SDK). Each `--fake` path was run over stdio and HTTP against the example
+servers, with a denial and an approval (and a refused approval); the
+real-model paths need `OPENAI_API_KEY` and were not run.
 
 ### [ ] 3.5 Team mode: approvals queue and audit viewer
 
@@ -427,4 +432,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 3 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 4 / 6 |

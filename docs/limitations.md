@@ -160,6 +160,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - The Helm chart runs one replica (`Recreate`): approvals, rate limits and the
   audit log live in one process, so there is no high availability; a restart
   drops pending approvals. Its kind install test runs in CI only.
+- The agent framework examples (`examples/agents/`) are run by hand, not in
+  CI, and only their `--fake` paths have been run; a real model needs
+  `OPENAI_API_KEY`. The Python clients (OpenAI Agents SDK, LlamaIndex, CrewAI)
+  do not answer MCP elicitation, so their approvals go to the web page.
+  LlamaIndex's `BasicMCPClient` opens a session per call, so over stdio it
+  starts a new gateway (and approval page URL) for every call.
 - `search_tools` in `audit-only` mode lists every tool, including ones the
   policy would deny, so that their use is logged; `dry-run` and `enforce` hide
   them.

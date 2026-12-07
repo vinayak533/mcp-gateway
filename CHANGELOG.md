@@ -9,6 +9,13 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Agent framework examples, `examples/agents/`: the OpenAI Agents SDK,
+  LlamaIndex, CrewAI (Python) and the Vercel AI SDK (TypeScript), each over
+  stdio and Streamable HTTP, reporting a denial and waiting for an approval (on
+  the web page for the Python clients, through MCP elicitation for the AI
+  SDK). Each has its own README, pinned dependencies and a `--fake` mode that
+  needs no model or key; none is a dependency of the gateway. Linked from
+  `docs/agents.md`.
 - A Helm chart, `deploy/helm/mcp-gateway-guard`: the release image (tag pinned,
   digest optional, `latest` refused) in Streamable HTTP mode, probes on `/livez`
   and `/readyz`, the bearer token from a Secret (yours, or one the chart makes;
