@@ -305,6 +305,8 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect({"url": "https://api.githubcopilot.com/mcp/"}) is templates.GITHUB
     memory = {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]}
     assert templates.detect(memory) is templates.MEMORY
+    brave = {"command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"]}
+    assert templates.detect(brave) is templates.BRAVE_SEARCH
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 

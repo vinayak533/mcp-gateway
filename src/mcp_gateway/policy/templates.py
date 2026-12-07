@@ -657,8 +657,99 @@ MEMORY = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# brave-search: brave/brave-search-mcp-server (Brave's own server)
+# --------------------------------------------------------------------------- #
+_BRAVE_SOURCE = (
+    "https://github.com/brave/brave-search-mcp-server/tree/"
+    "4ec7ebb19cb86044357d0a4b1ccccdbd81cf5246/src/tools"
+)
+_BRAVE_SEARCHES = (
+    "brave_web_search",
+    "brave_local_search",
+    "brave_video_search",
+    "brave_image_search",
+    "brave_news_search",
+    "brave_place_search",
+    "brave_llm_context",
+)
+
+
+def _brave_rules() -> str:
+    out = [
+        "  # brave-search template: searches run (rate-limited). The two tools that",
+        "  # need a paid AI plan, and bill for it, need a person's yes. A search query",
+        "  # leaves your network: a page can ask the agent to search for a secret.",
+    ]
+    for tool in _BRAVE_SEARCHES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 60, per_seconds: 60}",
+        ]
+    out += [
+        "  - tool: <<server>>.brave_answers",
+        "    decision: require_approval",
+        "    reason: Needs a paid Answers plan; research mode runs many searches.",
+        "  - tool: <<server>>.brave_summarizer",
+        "    decision: require_approval",
+        "    reason: Needs a paid Pro AI plan (deprecated upstream for brave_answers).",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the brave-search template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+BRAVE_SEARCH = Template(
+    name="brave-search",
+    title="Brave Search, rate-limited",
+    description=(
+        "brave-search-mcp-server: web, local, news, image, video, place and LLM-context "
+        "searches run (rate-limited); the paid AI answer tools need approval."
+    ),
+    match=("brave-search-mcp-server",),
+    aliases=("brave",),
+    source=_BRAVE_SOURCE,
+    rules=_sourced(_BRAVE_SOURCE, "@brave/brave-search-mcp-server 2.2.0", _brave_rules()),
+    samples="""\
+- name: a web search
+  tool: <<server>>.brave_web_search
+  arguments: {query: "python 3.13 release notes", count: 5}
+  expect: allow
+- name: a news search
+  tool: <<server>>.brave_news_search
+  arguments: {query: "model context protocol"}
+  expect: allow
+- name: an AI answer is billed
+  tool: <<server>>.brave_answers
+  arguments: {query: "what changed in MCP 2025-06-18?"}
+  expect: require_approval
+  rule: <<server>>.brave_answers
+- name: the deprecated summarizer is billed too
+  tool: <<server>>.brave_summarizer
+  arguments: {key: abc123}
+  expect: require_approval
+- name: an unknown tool
+  tool: <<server>>.brave_submit_url
+  arguments: {url: "https://example.com/"}
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
-    t.name: t for t in (FILESYSTEM, GITHUB, POSTGRES, SQLITE, SLACK, FETCH, MEMORY)
+    t.name: t
+    for t in (
+        FILESYSTEM,
+        GITHUB,
+        POSTGRES,
+        SQLITE,
+        SLACK,
+        FETCH,
+        MEMORY,
+        BRAVE_SEARCH,
+    )
 }
 
 
