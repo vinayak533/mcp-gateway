@@ -157,6 +157,9 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - Symlink-escape tests are skipped on Windows without Developer Mode (they run
   in CI on Linux and macOS); junction tests run on Windows without it. The 8.3
   short-name test is skipped on volumes where short names are disabled.
+- The Helm chart runs one replica (`Recreate`): approvals, rate limits and the
+  audit log live in one process, so there is no high availability; a restart
+  drops pending approvals. Its kind install test runs in CI only.
 - `search_tools` in `audit-only` mode lists every tool, including ones the
   policy would deny, so that their use is logged; `dry-run` and `enforce` hide
   them.

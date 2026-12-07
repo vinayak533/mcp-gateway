@@ -9,6 +9,15 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- A Helm chart, `deploy/helm/mcp-gateway-guard`: the release image (tag pinned,
+  digest optional, `latest` refused) in Streamable HTTP mode, probes on `/livez`
+  and `/readyz`, the bearer token from a Secret (yours, or one the chart makes;
+  the chart does not render without one), config in a ConfigMap, the audit log
+  on a PersistentVolumeClaim, and a locked-down pod (non-root, read-only root
+  filesystem, no capabilities, no service account token) that its values
+  schema keeps locked. CI lints it, validates it with kubeconform and installs
+  it in kind, calling `search_tools` (`scripts/search_smoke.py`). See
+  `docs/operations.md#kubernetes`.
 - Nine more policy templates, each written for the tool names in its server's
   source or official docs (linked, with the version or date read, at the top
   of the rules): `memory`, `brave-search`, `playwright`, `notion`, `stripe`,

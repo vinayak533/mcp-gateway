@@ -360,7 +360,7 @@ tested through `init --template` and `policy templates NAME --tests`.
 Linear was skipped: its docs (https://linear.app/docs/mcp) list no tools,
 and the only named list is a deprecated community server.
 
-### [ ] 3.3 Helm chart
+### [x] 3.3 Helm chart
 
 The release workflow already publishes a multi-arch image to GHCR with
 provenance and SBOM. Add Kubernetes deployment on top.
@@ -375,6 +375,13 @@ provenance and SBOM. Add Kubernetes deployment on top.
 
 **Done when:** `helm install` on a local `kind` cluster passes its readiness
 probe and serves `search_tools`.
+
+Done, **kind install unverified**: the chart, `helm.yml` (lint, template +
+kubeconform, refused values, kind install that waits for readiness and calls
+`search_tools`) and `tests/test_helm_chart.py`. helm lint, helm template and
+kubeconform ran locally (Helm 4.3.3, kubeconform 0.8.0); the kind job has not
+run, since the machine it was written on has no Docker or kind. The smoke
+script was run against a local HTTP gateway.
 
 ### [ ] 3.4 Agent framework examples
 
@@ -420,4 +427,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 2 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 3 / 6 |
