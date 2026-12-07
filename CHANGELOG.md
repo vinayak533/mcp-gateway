@@ -9,6 +9,18 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- The injection scan reads through look-alike letters from other alphabets
+  and through base64 and hex. Text is also matched in its TR39 skeleton
+  (Unicode's `confusables.txt`, version 18.0.0, vendored in
+  `src/mcp_gateway/data/unicode/` with its license and a pinned SHA-256 that
+  is checked on load; `scripts/update_confusables.py VERSION` regenerates it;
+  nothing is fetched at runtime), and runs of base64 (standard or URL-safe)
+  and hex that decode to readable text are scanned too, two layers deep,
+  within 64 KiB of decoded text and 64 runs per scan. A finding says
+  `(in look-alike letters)` or `(decoded from base64)`. Applies to tool
+  results and to tool descriptions. 24 new cases in
+  `bypass-corpus/injection.yaml`. `evals/injection_false_positives.py`
+  counts flags on text that should be clean; see `docs/testing.md`.
 - Signed audit checkpoints. `audit keygen --out FILE` makes an Ed25519 key;
   `audit checkpoint --key FILE --out DIR` verifies the chain and signs the
   newest entry's hash into DIR (the key may also come from

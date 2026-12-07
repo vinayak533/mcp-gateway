@@ -257,7 +257,7 @@ whole log rewritten.
 **Done when:** truncating or rewriting the log after a checkpoint is detected
 by `audit verify`, with tests for both.
 
-### [ ] 2.5 Stronger injection detection
+### [x] 2.5 Stronger injection detection
 
 Detection misses look-alike letters from other alphabets and encodings such as
 base64 (see `docs/limitations.md`). The code is in
@@ -275,6 +275,12 @@ base64 (see `docs/limitations.md`). The code is in
 **Done when:** the new evasion cases are flagged, the false-positive rate on
 the existing tool catalog is reported in `docs/`, and the limitation bullet
 is updated.
+
+Done: TR39 skeletons computed in `confusables.py` from a vendored,
+checksummed `confusables.txt` (Unicode 18.0.0), base64/hex decoding two
+layers deep within a budget, 24 new corpus cases, false positives in
+`docs/testing.md` (0 of 1,135 tool documents). The optional classifier was
+not added.
 
 ### [ ] 2.6 Search that holds up at 1,000 tools
 
@@ -396,5 +402,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 4 / 7 |
+| 2. Security and scale | 2.1-2.7 | 5 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

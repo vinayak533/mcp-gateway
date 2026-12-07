@@ -29,10 +29,13 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **Prompt injection is mitigated, not solved.** The gateway limits what an
   injected agent can do and flags suspicious text, but cannot stop an LLM from
   being persuaded. Detection is a pattern heuristic and misses novel phrasing.
-  It reads through hidden characters, terminal escapes and full-width letters,
-  but not through look-alike letters from other alphabets, other languages, or
-  encodings such as base64. `results.injection: strip` / `block` remove or
-  withhold what it finds, nothing more.
+  It reads through hidden characters, terminal escapes, full-width letters,
+  look-alike letters from other alphabets (the skeletons of Unicode's
+  confusables list) and runs of base64 or hex, two layers deep. It does not
+  read other languages, other encodings (URL encoding, rot13, compression), a
+  third layer of encoding, past the first 16 KiB of an encoded run, or more
+  than 64 KiB of decoded text in one scan. `results.injection: strip` /
+  `block` remove or withhold what it finds, nothing more.
 - **Result redaction is pattern matching and off by default.** `results.redact`
   masks known secret shapes, the gateway's configured secrets and common PII
   formats (email, Luhn-valid card numbers, US SSNs, phone numbers); anything in
