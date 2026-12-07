@@ -314,6 +314,36 @@ def test_an_8dot3_short_name_of_a_secret_is_labelled(policy: PolicyConfig, root:
     assert labels_of(policy, "files.read_file", {"path": f"{short}/token.txt"}) == ["secret"]
 
 
+@pytest.mark.parametrize(
+    ("written", "real"),
+    [
+        ("innocent.txt", ".env"),  # a symlink
+        ("SECRET~1/token.txt", "secrets/token.txt"),  # an 8.3 short name
+    ],
+)
+def test_the_real_path_decides_even_where_links_cannot_be_made(
+    policy: PolicyConfig, root: Path, monkeypatch: pytest.MonkeyPatch, written: str, real: str
+) -> None:
+    """The symlink and 8.3 tests above skip where this machine cannot make those
+    names (Windows without Developer Mode, volumes without short names). This one
+    runs everywhere: the operating system's answer is simulated, the matcher is real."""
+    import os  # noqa: PLC0415
+
+    alias = os.path.normcase(str(root / written))
+
+    def resolving(path: Any, *args: Any, **kwargs: Any) -> str:
+        if os.path.normcase(os.fspath(path)) == alias:
+            return str(root / real)
+        return str(Path(path).absolute())
+
+    # Control: if the real path were not consulted, the alias would pass unlabelled.
+    monkeypatch.setattr(os.path, "realpath", lambda path, *a, **k: str(Path(path).absolute()))
+    assert labels_of(policy, "files.read_file", {"path": written}) == []
+
+    monkeypatch.setattr(os.path, "realpath", resolving)
+    assert labels_of(policy, "files.read_file", {"path": written}) == ["secret"]
+
+
 def test_a_list_of_paths_is_labelled_if_one_matches(policy: PolicyConfig) -> None:
     hits = source_hits(policy, "files.read_many", {"paths": ["notes.txt", ".env", "a.pem"]})
     assert [h.label for h in hits] == ["secret"]
