@@ -1091,6 +1091,106 @@ NOTION = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# stripe: Stripe's hosted MCP server (mcp.stripe.com)
+# --------------------------------------------------------------------------- #
+# The tool names are in the "Tools" table of the source page, read on 2026-12-07.
+# The local @stripe/mcp package names its tools differently; it is not this template.
+_STRIPE_SOURCE = "https://docs.stripe.com/mcp"
+_STRIPE_READS = (
+    "stripe_api_search",
+    "stripe_api_details",
+    "stripe_api_read",
+    "get_stripe_account_info",
+    "stripe_analytics",
+    "stripe_directory_search",
+    "get_balance_summary",
+    "search_stripe_documentation",
+    "stripe_implementation_planner",
+)
+
+
+def _stripe_rules() -> str:
+    out = [
+        "  # stripe template: reads run (rate-limited). stripe_api_write, which can",
+        "  # charge, refund, pay out and delete, needs a person's yes, as do the other",
+        "  # writes. The Treasury tools that move money are denied: send it from the",
+        "  # Dashboard. Connect with an agent API key that has only the permissions",
+        "  # the agent needs (Authorization: Bearer in the server's headers).",
+    ]
+    for tool in _STRIPE_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 60, per_seconds: 60}",
+        ]
+    out += [
+        "  - tool: <<server>>.stripe_api_write",
+        "    decision: require_approval",
+        "    reason: Any Stripe POST, PATCH, PUT or DELETE, refunds and payouts included.",
+        "  - tool: <<server>>.atlas_company_formation",
+        "    decision: require_approval",
+        "    reason: Prepares a company formation application.",
+        "  - tool: <<server>>.setup_recipient",
+        "    decision: require_approval",
+        "    reason: Sets up a recipient that money can then be sent to.",
+        "  - tool: <<server>>.send_stripe_feedback",
+        "    decision: require_approval",
+        "    reason: Sends Stripe a message as you.",
+        "  - tool: <<server>>.send_money",
+        "    decision: deny",
+        "    reason: Sends money from a Treasury account.",
+        "  - tool: <<server>>.transfer_money",
+        "    decision: deny",
+        "    reason: Moves money between Stripe balances.",
+        "  - tool: <<server>>.convert_currency",
+        "    decision: deny",
+        "    reason: Converts funds between currencies.",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the stripe template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+STRIPE = Template(
+    name="stripe",
+    title="Stripe, read freely, approve writes, never move money",
+    description=(
+        "Stripe's hosted MCP server (mcp.stripe.com): reads run (rate-limited); API writes, "
+        "refunds included, need approval; send_money, transfer_money and convert_currency "
+        "are denied."
+    ),
+    match=("mcp.stripe.com",),
+    source=_STRIPE_SOURCE,
+    rules=_sourced(_STRIPE_SOURCE, "Stripe's hosted MCP server docs (2026-12-07)", _stripe_rules()),
+    # The rules check tool names only, so the samples leave arguments out rather
+    # than guess the hosted server's parameter names.
+    samples="""\
+- name: read data with a GET method
+  tool: <<server>>.stripe_api_read
+  expect: allow
+- name: search the documentation
+  tool: <<server>>.search_stripe_documentation
+  expect: allow
+- name: a write, such as a refund
+  tool: <<server>>.stripe_api_write
+  expect: require_approval
+  rule: <<server>>.stripe_api_write
+- name: send money
+  tool: <<server>>.send_money
+  expect: deny
+  rule: <<server>>.send_money
+- name: move money between balances
+  tool: <<server>>.transfer_money
+  expect: deny
+- name: an unknown tool
+  tool: <<server>>.create_payout
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -1104,6 +1204,7 @@ TEMPLATES: dict[str, Template] = {
         BRAVE_SEARCH,
         PLAYWRIGHT,
         NOTION,
+        STRIPE,
     )
 }
 

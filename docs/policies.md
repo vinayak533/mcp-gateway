@@ -452,6 +452,7 @@ someone chose rather than the bare default.
 | `brave-search` (`brave`) | [`@brave/brave-search-mcp-server` 2.2.0](https://github.com/brave/brave-search-mcp-server/tree/4ec7ebb19cb86044357d0a4b1ccccdbd81cf5246/src/tools) | the seven searches run (rate-limited); `brave_answers` and `brave_summarizer`, which bill a paid AI plan, need approval |
 | `playwright` (`browser`) | [`@playwright/mcp` 0.0.86](https://github.com/microsoft/playwright-mcp/blob/1c3292069e5e04b6f206734eaa64464c6fc10cea/README.md) | snapshots, screenshots (plain file names only) and other looks run; navigation and new tabs only to public `https://` host names; clicks, typing, forms and request details need approval; `browser_evaluate`, `browser_run_code_unsafe`, file uploads and cookie or storage reads are denied |
 | `notion` | [Notion's hosted MCP server](https://developers.notion.com/guides/mcp/mcp-supported-tools) (`mcp.notion.com`, docs of 2026-11-11), through a stdio proxy such as `mcp-remote` | reads run (rate-limited); creating, editing, moving, deleting (to the Trash), commenting, calendar changes and agent sessions need approval |
+| `stripe` | [Stripe's hosted MCP server](https://docs.stripe.com/mcp) (`mcp.stripe.com`, docs read 2026-12-07), with an agent API key in `headers` | reads run (rate-limited); `stripe_api_write` (refunds, payouts, deletes), Atlas, recipients and feedback need approval; `send_money`, `transfer_money` and `convert_currency` are denied |
 
 Use them when setting up, or print one to paste into an existing policy:
 

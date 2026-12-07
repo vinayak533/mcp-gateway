@@ -311,6 +311,7 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect(playwright) is templates.PLAYWRIGHT
     notion = {"command": "npx", "args": ["-y", "mcp-remote", "https://mcp.notion.com/mcp"]}
     assert templates.detect(notion) is templates.NOTION
+    assert templates.detect({"url": "https://mcp.stripe.com"}) is templates.STRIPE
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 
