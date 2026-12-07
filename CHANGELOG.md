@@ -9,6 +9,15 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Signed audit checkpoints. `audit keygen --out FILE` makes an Ed25519 key;
+  `audit checkpoint --key FILE --out DIR` verifies the chain and signs the
+  newest entry's hash into DIR (the key may also come from
+  `MCP_GATEWAY_AUDIT_KEY`; neither key nor checkpoints may live in the audit
+  log's folder); `audit verify --checkpoints DIR --public-key FILE.pub` fails
+  when the log was cut off through, or rewritten since, any signed checkpoint,
+  and when a checkpoint is forged, altered or missing. A checkpoint rotated
+  away is accepted, with a warning, only when a later one is still in the log.
+  See `docs/configuration.md#signed-checkpoints`.
 - Multi-user identity over HTTP. `serve.auth.oidc` verifies each request's
   OIDC / JWT bearer token against the identity provider's JWKS (configured, not
   discovered; asymmetric algorithms only; `alg: none` and `HS*` refused; exact

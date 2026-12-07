@@ -210,6 +210,41 @@ pass it back with `--expect` later: if that entry is gone, `verify` fails.
 Entries written after the noted one are protected only once a newer hash is
 noted.
 
+#### Signed checkpoints
+
+`audit checkpoint` does the noting for you, with a signature: it verifies the
+chain, signs the hash of the newest entry with an Ed25519 key, and writes the
+checkpoint (a small JSON file, never overwritten) to a folder outside the log's.
+`audit verify --checkpoints DIR` checks every checkpoint's signature, then that
+every checkpointed entry is still in the log:
+
+```bash
+mcp-gateway-guard audit keygen --out /secure/audit-signing.key   # writes .key and .key.pub
+mcp-gateway-guard audit checkpoint --key /secure/audit-signing.key --out /archive/checkpoints
+mcp-gateway-guard audit verify --checkpoints /archive/checkpoints --public-key /secure/audit-signing.key.pub
+```
+
+- **What it finds:** the log cut off through a checkpointed entry, or rewritten
+  (a new, self-consistent chain), even if the checkpoint folder sits where the
+  log's writer can reach it: a checkpoint cannot be forged or edited without
+  the key. A checkpoint signed by another key, altered, or unreadable fails
+  verification; so does an empty or missing folder.
+- **The key:** from `--key FILE`, or the PEM text in `MCP_GATEWAY_AUDIT_KEY`
+  (for schedulers that pass secrets in the environment). Never read from, and
+  checkpoints never written to, the audit log's folder. Keep the private key
+  away from the account the gateway runs as, so a compromised gateway cannot
+  sign a rewritten log. Verifying needs only the `.pub` file.
+- **Rotation:** an old checkpoint whose entry was rotated away is accepted when
+  a checkpoint signed later is still in the log (the intact chain through it
+  vouches for everything before), and reported as a warning. The newest
+  checkpoint must always be found, so take checkpoints more often than
+  `backup_count` rotations.
+- **What it does not do:** entries newer than the last checkpoint can still be
+  cut off unseen, and a checkpoint folder deleted together with the log only
+  shows as "no checkpoints". Run `audit checkpoint` on a schedule, as a user
+  other than the gateway's, and copy checkpoints off the machine. The gateway
+  does not sign checkpoints itself: it would need the key.
+
 `status` is one of: `ok`, `tool_error` (the tool ran and reported an error),
 `denied`, `not_found`, `invalid_arguments`, `too_large`,
 `blocked_changed_definition`, `approval_pending`, `approval_rejected`,

@@ -240,7 +240,7 @@ per-person policies and audit.
 **Done when:** two users with different groups get different verdicts for
 the same call, and both appear by name in the audit log.
 
-### [ ] 2.4 Tamper-evident audit beyond the local file
+### [x] 2.4 Tamper-evident audit beyond the local file
 
 The local hash chain cannot detect the newest entries being cut off or the
 whole log rewritten.
@@ -396,5 +396,5 @@ stable.
 | Phase | Tasks | Done |
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
-| 2. Security and scale | 2.1-2.7 | 3 / 7 |
+| 2. Security and scale | 2.1-2.7 | 4 / 7 |
 | 3. Ecosystem | 3.1-3.6 | 0 / 6 |

@@ -18,7 +18,7 @@ checked, approved when needed, and recorded.
 -->
 
 - **Default deny, decided on the arguments.** SQL statement allowlists, path
-  sandboxes that refuse `.env` and keys, argument limits. 439 known bypass
+  sandboxes that refuse `.env` and keys, argument limits. 457 known bypass
   payloads are re-checked on every commit ([bypass corpus](bypass-corpus/README.md)).
 - **No language model in any allow/deny decision.** Rules are YAML, and
   `policy explain` shows which rule and check decide a call
@@ -192,9 +192,9 @@ background, so a slow first `npx` download never makes the client give up on it.
 - **The official MCP SDK client** against `server-everything` and
   `server-filesystem` behind the gateway: images, structured output, progress
   notifications, paginated resources, templates, prompts and concurrent calls.
-- **2137 automated test cases** from 698 test functions, counted with
+- **2183 automated test cases** from 723 test functions, counted with
   `pytest --collect-only -q`. They include 54 Hypothesis property tests and
-  fuzzers, the 439 cases of the bypass corpus, and invariant checks
+  fuzzers, the 457 cases of the bypass corpus, and invariant checks
   ([how they are counted](docs/testing.md#how-many-tests)).
 
 | Search and performance (CPU only) | |

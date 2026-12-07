@@ -80,10 +80,12 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - **The audit log is local; its hash chain shows edits, not every tampering.**
   `mcp-gateway-guard audit verify` finds an entry changed, removed or inserted, and the
   oldest entries removed (other than by rotation). It finds
-  the newest entries cut off, or the whole log rewritten, only against a hash
-  you noted earlier and kept somewhere else (`verify --expect HASH`); entries
-  after the last noted hash can still be cut off unseen. Ship the log off the
-  machine if that matters.
+  the newest entries cut off, or the whole log rewritten, only against a signed
+  checkpoint (`audit checkpoint`, then `verify --checkpoints DIR`) or a hash you
+  noted earlier (`verify --expect HASH`); entries after the last checkpoint can
+  still be cut off unseen, and someone who deletes the log *and* every
+  checkpoint leaves only "no checkpoints" behind. Keep the signing key away from
+  the gateway's account and copy checkpoints off the machine.
 - **Identity only over HTTP, and only as good as the identity provider.** With
   `serve.auth.oidc` each user is a principal that rules (`principals:`), rate
   limits, labels, approvals and the audit log see; with a static `auth_token`
