@@ -1531,6 +1531,204 @@ AWS = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# atlassian: sooperset/mcp-atlassian (Jira and Confluence)
+# --------------------------------------------------------------------------- #
+# The best-known Jira/Confluence server (Atlassian's own Rovo server is hosted and
+# documents no tool list to pin). Tool names from src/mcp_atlassian/servers/jira.py
+# and confluence.py at tag v0.24.8: each FastMCP tool is tagged read or write, and
+# main.py mounts them under the jira and confluence namespaces (jira_get_issue).
+_ATLASSIAN_SOURCE = (
+    "https://github.com/sooperset/mcp-atlassian/tree/"
+    "29518e3a438c1f92ad71bd78e7f02bdd0d3ee06c/src/mcp_atlassian/servers"
+)
+_ATLASSIAN_READS = (
+    "jira_get_user_profile",
+    "jira_search_assignable_users",
+    "jira_get_issue_watchers",
+    "jira_get_issue",
+    "jira_search",
+    "jira_search_fields",
+    "jira_get_field_options",
+    "jira_get_project_issues",
+    "jira_get_transitions",
+    "jira_get_worklog",
+    "jira_download_attachments",
+    "jira_get_issue_images",
+    "jira_get_agile_boards",
+    "jira_get_board_issues",
+    "jira_get_sprints_from_board",
+    "jira_get_sprint_issues",
+    "jira_get_link_types",
+    "jira_batch_get_changelogs",
+    "jira_get_project_issue_types",
+    "jira_get_create_fields",
+    "jira_get_project_versions",
+    "jira_get_project_components",
+    "jira_get_all_projects",
+    "jira_search_projects",
+    "jira_get_project_fields",
+    "jira_get_service_desk_for_project",
+    "jira_get_service_desk_queues",
+    "jira_get_queue_issues",
+    "jira_get_request_types",
+    "jira_get_request_type_fields",
+    "jira_get_issue_proforma_forms",
+    "jira_get_proforma_form_details",
+    "jira_get_issue_dates",
+    "jira_get_issue_sla",
+    "jira_get_issue_development_info",
+    "jira_get_issues_development_info",
+    "jira_get_project_epic_hierarchy",
+    "jira_get_cross_project_dependencies",
+    "confluence_search",
+    "confluence_get_page",
+    "confluence_get_page_children",
+    "confluence_get_space_page_tree",
+    "confluence_get_comments",
+    "confluence_get_labels",
+    "confluence_get_inline_comments",
+    "confluence_search_user",
+    "confluence_get_page_history",
+    "confluence_get_page_diff",
+    "confluence_get_page_views",
+    "confluence_get_attachments",
+    "confluence_download_attachment",
+    "confluence_download_content_attachments",
+    "confluence_get_page_images",
+    "confluence_list_page_templates",
+    "confluence_get_page_template",
+    "confluence_get_page_restrictions",
+    "confluence_check_content_permissions",
+    "confluence_get_space_permissions",
+)
+_ATLASSIAN_WRITES = (
+    "jira_add_watcher",
+    "jira_remove_watcher",
+    "jira_create_issue",
+    "jira_batch_create_issues",
+    "jira_update_issue",
+    "jira_assign_issue",
+    "jira_move_issue",
+    "jira_add_comment",
+    "jira_edit_comment",
+    "jira_add_worklog",
+    "jira_link_to_epic",
+    "jira_create_issue_link",
+    "jira_create_remote_issue_link",
+    "jira_remove_issue_link",
+    "jira_transition_issue",
+    "jira_create_sprint",
+    "jira_update_sprint",
+    "jira_add_issues_to_sprint",
+    "jira_move_issues_to_backlog",
+    "jira_create_customer_request",
+    "jira_create_version",
+    "jira_batch_create_versions",
+    "jira_update_version",
+    "jira_update_proforma_form_answers",
+    "confluence_add_label",
+    "confluence_create_page",
+    "confluence_update_page",
+    "confluence_update_page_section",
+    "confluence_move_page",
+    "confluence_add_comment",
+    "confluence_reply_to_comment",
+    "confluence_add_inline_comment",
+    "confluence_upload_attachment",
+    "confluence_upload_attachments",
+    "confluence_create_page_from_template",
+    "confluence_set_page_restrictions",
+    "confluence_copy_page",
+)
+
+
+def _atlassian_rules() -> str:
+    out = [
+        "  # atlassian template: tools tagged read run (rate-limited); tools tagged",
+        "  # write need a person's yes. Deleting an issue, a page or an attachment is",
+        "  # denied: Jira deletes cannot be undone.",
+    ]
+    for tool in _ATLASSIAN_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 120, per_seconds: 60}",
+        ]
+    for tool in _ATLASSIAN_WRITES:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: require_approval",
+            "    reason: Changes Jira or Confluence as you.",
+        ]
+    for tool in ("jira_delete_issue", "confluence_delete_page", "confluence_delete_attachment"):
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: deny",
+            "    reason: Deletes content; do it in Jira or Confluence.",
+        ]
+    out += [
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the atlassian template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+ATLASSIAN = Template(
+    name="atlassian",
+    title="Jira and Confluence, read freely and approve changes",
+    description=(
+        "mcp-atlassian: Jira and Confluence reads run (rate-limited); creating, editing, "
+        "transitions and comments need approval; deleting issues, pages and attachments "
+        "is denied."
+    ),
+    match=("mcp-atlassian",),
+    aliases=("jira", "confluence"),
+    source=_ATLASSIAN_SOURCE,
+    rules=_sourced(_ATLASSIAN_SOURCE, "mcp-atlassian v0.24.8", _atlassian_rules()),
+    samples="""\
+- name: read an issue
+  tool: <<server>>.jira_get_issue
+  arguments: {issue_key: PROJ-1}
+  expect: allow
+- name: search with JQL
+  tool: <<server>>.jira_search
+  arguments: {jql: "project = PROJ AND status = Open"}
+  expect: allow
+- name: read a page
+  tool: <<server>>.confluence_get_page
+  arguments: {page_id: "123456"}
+  expect: allow
+- name: create an issue
+  tool: <<server>>.jira_create_issue
+  arguments: {project_key: PROJ, summary: Fix login, issue_type: Bug}
+  expect: require_approval
+- name: transition an issue
+  tool: <<server>>.jira_transition_issue
+  arguments: {issue_key: PROJ-1, transition_id: "31"}
+  expect: require_approval
+- name: change page restrictions
+  tool: <<server>>.confluence_set_page_restrictions
+  arguments: {page_id: "123456"}
+  expect: require_approval
+- name: delete an issue
+  tool: <<server>>.jira_delete_issue
+  arguments: {issue_key: PROJ-1}
+  expect: deny
+  rule: <<server>>.jira_delete_issue
+- name: delete a page
+  tool: <<server>>.confluence_delete_page
+  arguments: {page_id: "123456"}
+  expect: deny
+- name: an unknown tool
+  tool: <<server>>.jira_delete_project
+  arguments: {project_key: PROJ}
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -1548,6 +1746,7 @@ TEMPLATES: dict[str, Template] = {
         GITLAB,
         GOOGLE_DRIVE,
         AWS,
+        ATLASSIAN,
     )
 }
 

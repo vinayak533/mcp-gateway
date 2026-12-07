@@ -295,6 +295,15 @@ def test_sourced_templates_say_where_their_tool_names_come_from(name: str, proje
     assert expects == {"allow", "deny", "require_approval"}
 
 
+def test_the_ten_phase_three_templates_are_sourced() -> None:
+    # Roadmap 3.2 asked for ten; Linear has no published tool list (docs/policies.md).
+    wanted = {
+        "atlassian", "aws", "brave-search", "gitlab", "google-drive",
+        "memory", "notion", "playwright", "stripe",
+    }  # fmt: skip
+    assert wanted <= set(SOURCED)
+
+
 def test_templates_by_alias_and_detection() -> None:
     assert templates.get("FS") is templates.FILESYSTEM
     assert templates.get("web") is templates.FETCH
@@ -320,6 +329,8 @@ def test_templates_by_alias_and_detection() -> None:
         "args": ["mcp-proxy-for-aws@1.6.3", "https://aws-mcp.us-east-1.api.aws/mcp"],
     }
     assert templates.detect(aws) is templates.AWS
+    jira = {"command": "uvx", "args": ["mcp-atlassian"]}
+    assert templates.detect(jira) is templates.ATLASSIAN
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 
