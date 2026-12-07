@@ -1,0 +1,177 @@
+name: Helm
+
+# The chart in deploy/helm/mcp-gateway-guard: helm lint, helm template validated
+# by kubeconform, values the chart must refuse, then an install in a kind cluster
+# with an image built from this commit. The install waits for /readyz and calls
+# search_tools through the Service with the bearer token.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - deploy/helm/**
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - config/**
+      - examples/**
+      - scripts/search_smoke.py
+      - .github/workflows/helm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHART: deploy/helm/mcp-gateway-guard
+  HELM_VERSION: v4.3.3
+  KUBECONFORM_VERSION: v0.8.0
+  # From the release's CHECKSUMS file.
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+
+jobs:
+  lint:
+    name: lint and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
+
+      - name: helm lint
+        run: |
+          set -euo pipefail
+          helm lint "$CHART" --strict --set auth.existingSecret=gw-token
+          helm lint "$CHART" --strict --set auth.token=not-a-real-token --set persistence.enabled=false
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSLo kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz kubeconform
+
+      - name: helm template + kubeconform
+        run: |
+          set -euo pipefail
+          helm template gw "$CHART" --set auth.existingSecret=gw-token > existing-secret.yaml
+          helm template gw "$CHART" --set auth.token=not-a-real-token \
+            --set persistence.enabled=false > chart-secret.yaml
+          ./kubeconform -strict -summary existing-secret.yaml chart-secret.yaml
+
+      - name: Values the chart must refuse
+        run: |
+          set -uo pipefail
+          refuse() {  # refuse "expected message" helm-template-args...
+            local want="$1"; shift
+            if helm template gw "$CHART" "$@" > /dev/null 2> err.txt; then
+              echo "::error::accepted: $*"; exit 1
+            fi
+            grep -q -- "$want" err.txt || { cat err.txt; exit 1; }
+          }
+          refuse "needs a bearer token"
+          refuse "not both" --set auth.existingSecret=a --set auth.token=b
+          refuse "readOnlyRootFilesystem" --set auth.existingSecret=a \
+            --set securityContext.readOnlyRootFilesystem=false
+          refuse "allowPrivilegeEscalation" --set auth.existingSecret=a \
+            --set securityContext.allowPrivilegeEscalation=true
+          refuse "runAsNonRoot" --set auth.existingSecret=a --set podSecurityContext.runAsNonRoot=false
+          refuse "tag" --set auth.existingSecret=a --set image.tag=latest
+
+  kind:
+    name: install in kind
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: gateway
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image from this commit
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: mcp-gateway-guard:ci
+          build-args: |
+            VERSION=ci
+            REVISION=${{ github.sha }}
+          # docker.yml's cache, so the model layer is not downloaded twice.
+          cache-from: type=gha,scope=linux/amd64
+
+      - name: Load it into kind
+        run: kind load docker-image mcp-gateway-guard:ci --name gateway
+
+      - name: Install the chart and wait for readiness
+        run: |
+          set -euo pipefail
+          kubectl create secret generic gw-token --from-literal=token="$(openssl rand -hex 24)"
+          helm install gw "$CHART" \
+            --set image.repository=mcp-gateway-guard \
+            --set image.tag=ci \
+            --set image.pullPolicy=Never \
+            --set auth.existingSecret=gw-token \
+            --wait --timeout 10m
+          kubectl rollout status deployment/gw-mcp-gateway-guard --timeout=5m
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies (the MCP client)
+        run: |
+          python -m pip install "uv>=0.13.7,<0.14"
+          make deps
+
+      - name: Call search_tools through the Service
+        run: |
+          set -euo pipefail
+          kubectl port-forward svc/gw-mcp-gateway-guard 8080:8080 > port-forward.log 2>&1 &
+          for _ in $(seq 30); do
+            curl -fsS http://127.0.0.1:8080/readyz > /dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/readyz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/metrics)" = 401
+          MCP_GATEWAY_TOKEN="$(kubectl get secret gw-token -o jsonpath='{.data.token}' | base64 -d)" \
+            .venv/bin/python scripts/search_smoke.py http://127.0.0.1:8080/mcp
+
+      - name: The audit log is on the volume
+        run: |
+          set -euo pipefail
+          kubectl exec deploy/gw-mcp-gateway-guard -- \
+            python -c "import pathlib; p = pathlib.Path('/app/logs/audit.jsonl'); assert p.stat().st_size > 0, p"
+
+      - name: What the pod did
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods
+          kubectl logs deploy/gw-mcp-gateway-guard --tail=200 || true
