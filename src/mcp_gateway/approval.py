@@ -155,6 +155,8 @@ class ApprovalOutcome:
     approver: str
     """Which method decided: ``elicitation``, ``terminal``, ``web``, ``none``."""
     detail: OutcomeDetail
+    decided_by: str | None = None
+    """Who decided, when the method knows a person: the admin in team mode."""
 
     @classmethod
     def deny(cls, approver: str, detail: OutcomeDetail) -> ApprovalOutcome:

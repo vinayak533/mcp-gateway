@@ -84,6 +84,7 @@ from mcp_gateway.policy.models import (
     InjectionAction,
     PathRule,
     PolicyConfig,
+    PrincipalMatch,
     RateLimit,
     RedactKind,
     SqlRule,
@@ -444,14 +445,64 @@ ApprovalMethod = Literal["elicitation", "terminal", "web"]
 DEFAULT_APPROVAL_METHODS: tuple[ApprovalMethod, ...] = ("elicitation", "terminal")
 
 
+MAX_HOST_NAME_CHARS = 253
+_HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z")
+
+
+def _host_name_problem(name: str) -> str | None:
+    """Why ``name`` is not a plain host name or IP address (no scheme, port or path)."""
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        return None
+    if len(name) > MAX_HOST_NAME_CHARS or not all(
+        _HOST_LABEL.match(part) for part in name.split(".")
+    ):
+        return "is not a lowercase host name or IP address (no scheme, port or path)"
+    return None
+
+
+class TeamSettings(_Strict):
+    """Team mode for the approval page: named admins decide (docs/design/team-mode.md)."""
+
+    admins: PrincipalMatch = Field(
+        description="Who may decide: users and/or groups, exact names from the OIDC token."
+    )
+    allow_remote: bool = Field(
+        False, description="Allow approval.web.host to be a non-loopback address (warned)."
+    )
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        description="Host header names accepted besides the loopback names.",
+    )
+    separate_approver: bool = Field(False, description="Nobody may decide a call they asked for.")
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _plain_host_names(cls, value: list[str]) -> list[str]:
+        for name in value:
+            problem = _host_name_problem(name)
+            if problem:
+                raise ValueError(f"allowed_hosts: {name[:64]!r} {problem}")
+        return value
+
+
 class WebApprovalSettings(_Strict):
     host: str = "127.0.0.1"
     port: Annotated[int, Field(ge=0, le=65535)] = 8765
+    team: TeamSettings | None = Field(
+        None, description="Team mode: an authenticated admin page (needs serve.auth.oidc)."
+    )
 
     @model_validator(mode="after")
     def _local_only(self) -> Self:
-        if not _is_loopback(self.host):
-            raise ValueError("the approval page only binds to a loopback address")
+        if not _is_loopback(self.host) and not (self.team and self.team.allow_remote):
+            raise ValueError(
+                "the approval page only binds to a loopback address "
+                "(in team mode, set team.allow_remote: true to bind elsewhere)"
+            )
         return self
 
 
@@ -806,6 +857,20 @@ class GatewayConfig(_Strict):
             _runner_connect_floor(entry, merged)
             servers.append(merged)
         return {**data, "servers": servers}
+
+    @model_validator(mode="after")
+    def _team_mode_names_people(self) -> Self:
+        if self.approval.web.team is None:
+            return self
+        if "web" not in self.approval.methods:
+            raise ValueError("approval.web.team needs web in approval.methods")
+        if self.serve.transport != "streamable_http" or self.serve.auth.oidc is None:
+            raise ValueError(
+                "approval.web.team needs serve.transport: streamable_http with "
+                "serve.auth.oidc: team mode names who asked and who decided, and "
+                "only OIDC tokens name people"
+            )
+        return self
 
     @field_validator("servers")
     @classmethod
