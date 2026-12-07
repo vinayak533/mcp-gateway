@@ -1441,6 +1441,96 @@ GOOGLE_DRIVE = Template(
 """,
 )
 
+# --------------------------------------------------------------------------- #
+# aws: the AWS MCP Server (managed by AWS, reached through mcp-proxy-for-aws)
+# --------------------------------------------------------------------------- #
+# The tool names are on the source page, read on 2026-12-07. aws___call_aws is
+# not on that page but is in the migration guide of the server it replaces
+# (awslabs/mcp at 734ffd4a60c00417694fadb5fa083e8a76b8a90f,
+# src/aws-api-mcp-server/MIGRATION.md); it gets run_script's rule. That older
+# local server (awslabs.aws-api-mcp-server, call_aws) is superseded and is not
+# this template: its tools fall to the catch-all deny.
+_AWS_SOURCE = (
+    "https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html"
+)
+_AWS_READS = (
+    "aws___search_documentation",
+    "aws___read_documentation",
+    "aws___retrieve_skill",
+    "aws___list_regions",
+    "aws___get_regional_availability",
+    "aws___get_tasks",
+)
+
+
+def _aws_rules() -> str:
+    out = [
+        "  # aws template: documentation, skills, regions and task status run. Calling",
+        "  # AWS (a script, an API call) and making pre-signed S3 URLs need a person's",
+        "  # yes: they act with your credentials, and a pre-signed URL is itself a",
+        "  # credential. IAM is still the real limit: give the profile only what the",
+        "  # agent needs.",
+    ]
+    for tool in _AWS_READS:
+        out += [
+            f"  - tool: <<server>>.{tool}",
+            "    decision: allow",
+            "    rate_limit: {max_calls: 60, per_seconds: 60}",
+        ]
+    out += [
+        "  - tool: <<server>>.aws___run_script",
+        "    decision: require_approval",
+        "    reason: Runs Python with your AWS credentials; it can change or delete resources.",
+        "  - tool: <<server>>.aws___call_aws",
+        "    decision: require_approval",
+        "    reason: Calls the AWS API with your credentials.",
+        "  - tool: <<server>>.aws___get_presigned_url",
+        "    decision: require_approval",
+        "    reason: Makes a URL that lets anyone holding it read or write an S3 object.",
+        "  - tool: <<server>>.*",
+        "    decision: deny",
+        "    reason: Not covered by the aws template; add a rule if you need it.",
+    ]
+    return "\n".join(out) + "\n"
+
+
+AWS = Template(
+    name="aws",
+    title="AWS, read the docs freely and approve every AWS call",
+    description=(
+        "The AWS MCP Server (through mcp-proxy-for-aws): documentation, skills and regions "
+        "run; scripts, API calls and pre-signed S3 URLs need approval."
+    ),
+    match=("mcp-proxy-for-aws", "aws-mcp."),
+    source=_AWS_SOURCE,
+    rules=_sourced(_AWS_SOURCE, "the AWS MCP Server docs (2026-12-07)", _aws_rules()),
+    # The rules check tool names only, so the samples leave arguments out rather
+    # than guess the server's parameter names.
+    samples="""\
+- name: search the AWS documentation
+  tool: <<server>>.aws___search_documentation
+  expect: allow
+- name: list regions
+  tool: <<server>>.aws___list_regions
+  expect: allow
+- name: run a script against the account
+  tool: <<server>>.aws___run_script
+  expect: require_approval
+  rule: <<server>>.aws___run_script
+- name: make a pre-signed upload URL
+  tool: <<server>>.aws___get_presigned_url
+  expect: require_approval
+- name: the superseded local server's call_aws
+  tool: <<server>>.call_aws
+  expect: deny
+  rule: <<server>>.*
+- name: an unknown tool
+  tool: <<server>>.aws___delete_account
+  expect: deny
+  rule: <<server>>.*
+""",
+)
+
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
@@ -1457,6 +1547,7 @@ TEMPLATES: dict[str, Template] = {
         STRIPE,
         GITLAB,
         GOOGLE_DRIVE,
+        AWS,
     )
 }
 

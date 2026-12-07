@@ -315,6 +315,11 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect({"url": "https://gitlab.com/api/v4/mcp"}) is templates.GITLAB
     drive = {"url": "https://drivemcp.googleapis.com/mcp/v1"}
     assert templates.detect(drive) is templates.GOOGLE_DRIVE
+    aws = {
+        "command": "uvx",
+        "args": ["mcp-proxy-for-aws@1.6.3", "https://aws-mcp.us-east-1.api.aws/mcp"],
+    }
+    assert templates.detect(aws) is templates.AWS
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 
