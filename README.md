@@ -139,8 +139,9 @@ verdict    REQUIRE APPROVAL (a person must say yes to each call)
 reason     Changes files in the project.
 ```
 
-Built-in templates cover `filesystem`, `github`, `postgres`, `sqlite`, `slack`
-and `fetch`. For other servers, write rules in `policies.yaml`
+Built-in templates cover `filesystem`, `github`, `postgres`, `sqlite`, `slack`,
+`fetch`, `memory`, `brave-search`, `playwright`, `notion`, `stripe`, `gitlab`,
+`google-drive`, `aws` and `atlassian` (Jira and Confluence). For other servers, write rules in `policies.yaml`
 ([docs/policies.md](docs/policies.md)), or draft them from real traffic with
 `mcp-gateway-guard policy suggest`.
 
@@ -192,7 +193,7 @@ background, so a slow first `npx` download never makes the client give up on it.
 - **The official MCP SDK client** against `server-everything` and
   `server-filesystem` behind the gateway: images, structured output, progress
   notifications, paginated resources, templates, prompts and concurrent calls.
-- **2277 automated test cases** from 773 test functions, counted with
+- **2341 automated test cases** from 778 test functions, counted with
   `pytest --collect-only -q`. They include 55 Hypothesis property tests and
   fuzzers, the 481 cases of the bypass corpus, and invariant checks
   ([how they are counted](docs/testing.md#how-many-tests)).

@@ -338,7 +338,7 @@ CI (`policy-test-action.yml`) runs it on `examples/policy-tests/` on three
 OSes and checks that a policy with one verdict broken fails with that case's
 annotation.
 
-### [ ] 3.2 Ten more policy templates
+### [x] 3.2 Ten more policy templates
 
 Built-in templates today: `filesystem`, `github`, `postgres`, `sqlite`,
 `slack`, `fetch`.
@@ -353,6 +353,12 @@ Built-in templates today: `filesystem`, `github`, `postgres`, `sqlite`,
 
 **Done when:** each new template loads with `init --template NAME` and has a
 passing `policy test` file.
+
+Done: nine templates (`memory`, `brave-search`, `playwright`, `notion`,
+`stripe`, `gitlab`, `google-drive`, `aws`, `atlassian`), each sourced and
+tested through `init --template` and `policy templates NAME --tests`.
+Linear was skipped: its docs (https://linear.app/docs/mcp) list no tools,
+and the only named list is a deprecated community server.
 
 ### [ ] 3.3 Helm chart
 
@@ -414,4 +420,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 1 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 2 / 6 |

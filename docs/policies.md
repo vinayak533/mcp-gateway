@@ -458,6 +458,10 @@ someone chose rather than the bare default.
 | `aws` | [the AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html) (managed by AWS, through `mcp-proxy-for-aws`; docs read 2026-12-07) | documentation, skills, regions and task status run; `aws___run_script`, `aws___call_aws` and `aws___get_presigned_url` need approval. The superseded local `awslabs.aws-api-mcp-server` is not covered: its tools are denied |
 | `atlassian` (`jira`, `confluence`) | [`mcp-atlassian` v0.24.8](https://github.com/sooperset/mcp-atlassian/tree/29518e3a438c1f92ad71bd78e7f02bdd0d3ee06c/src/mcp_atlassian/servers), the best-known Jira and Confluence server | the 58 tools tagged read run (rate-limited); the 37 tagged write (create, edit, transition, comment, link, upload, restrictions) need approval; deleting issues, pages and attachments is denied |
 
+The newer templates link the source their tool names were read from, with the
+version or date, in the policy's opening comment. There is no Linear template:
+Linear's MCP docs (https://linear.app/docs/mcp) publish no tool list.
+
 Use them when setting up, or print one to paste into an existing policy:
 
 ```bash

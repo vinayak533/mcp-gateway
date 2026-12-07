@@ -1534,9 +1534,9 @@ AWS = Template(
 # --------------------------------------------------------------------------- #
 # atlassian: sooperset/mcp-atlassian (Jira and Confluence)
 # --------------------------------------------------------------------------- #
-# The best-known Jira/Confluence server (Atlassian's own Rovo server is hosted and
-# documents no tool list to pin). Tool names from src/mcp_atlassian/servers/jira.py
-# and confluence.py at tag v0.24.8: each FastMCP tool is tagged read or write, and
+# The best-known self-hosted Jira/Confluence server. Tool names from
+# src/mcp_atlassian/servers/jira.py and confluence.py at tag v0.24.8: each
+# FastMCP tool is tagged read or write, and
 # main.py mounts them under the jira and confluence namespaces (jira_get_issue).
 _ATLASSIAN_SOURCE = (
     "https://github.com/sooperset/mcp-atlassian/tree/"

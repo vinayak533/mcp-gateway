@@ -18,9 +18,9 @@ catch real bugs.
 
 ## How many tests
 
-**2277 test cases from 773 test functions** (2026-12-07, Windows).
-Parametrization accounts for the difference: 116 of the functions run once per
-parameter set and produce 1620 of the cases. The count includes:
+**2341 test cases from 778 test functions** (2026-12-07, Windows).
+Parametrization accounts for the difference: 120 of the functions run once per
+parameter set and produce 1683 of the cases. The count includes:
 
 - the **481 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
@@ -39,7 +39,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `2277 tests collected`. No marker is
+The last line it prints is the count: `2341 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.

@@ -9,6 +9,15 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Nine more policy templates, each written for the tool names in its server's
+  source or official docs (linked, with the version or date read, at the top
+  of the rules): `memory`, `brave-search`, `playwright`, `notion`, `stripe`,
+  `gitlab`, `google-drive`, `aws` (the AWS MCP Server) and `atlassian`
+  (mcp-atlassian, Jira and Confluence). Reads run, writes need approval, and
+  tools that move money, delete for good, share files, run code or read
+  cookies are denied. Linear is not among them: it publishes no tool list.
+  Every template is now tested through `init --template` and through
+  `policy templates NAME --tests`, and `fetch` gained an unknown-tool sample.
 - A GitHub Action for policy tests, `actions/policy-test`: it installs the
   gateway at the action's own commit (dependencies from that commit's
   `uv.lock`, into a virtual environment under `RUNNER_TEMP`) and runs
