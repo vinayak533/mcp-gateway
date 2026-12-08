@@ -148,6 +148,19 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   audit log went to `/app/config/logs` on the read-only mount and the gateway
   exited with status 3 (CrashLoopBackOff). `policies.yaml` was already looked
   up in the listed folder; now its relative paths start there too.
+- The SQL allowlist (`sql.mode: allowlist`) refused `AT TIME ZONE`
+  (`now() AT TIME ZONE 'UTC'` in PostgreSQL), and with sqlglot 30.38 or later
+  also SQLite's `date('now')`, which sqlglot now reads as
+  `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`. `AtTimeZone` only converts a value,
+  so it is now allowed.
+- The nightly dependency check never passed. Its lowest job ran `uv sync` after
+  `uv lock --resolution lowest-direct`, which re-resolved to the newest versions,
+  so the lower bounds in `pyproject.toml` were never tested; both jobs now
+  install the lock they resolved (`uv sync --frozen`). Both jobs also ran the
+  test that `requirements.lock` matches `uv.lock`, which fails by design once
+  the job re-resolves `uv.lock`; they now leave it out. Tests now check that every
+  `uv sync` in the workflows, Makefile and Dockerfile uses `--locked` or
+  `--frozen`, and that every test a workflow deselects exists.
 
 ### Security
 - Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which

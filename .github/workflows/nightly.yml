@@ -7,6 +7,11 @@ name: Nightly
 #            proves the lower bounds in pyproject.toml are true.
 # A failure here means a range needs changing before a user hits it; uv.lock
 # (what CI and the image use) is not touched.
+#
+# `uv sync --frozen` installs the lock just resolved. Without it uv sync re-resolves
+# with the default (highest) strategy and the lowest job tests the newest versions.
+# The test that requirements.lock is the export of uv.lock is deselected: these
+# jobs re-resolve uv.lock on purpose, and CI checks the committed pair.
 
 on:
   schedule:
@@ -41,10 +46,12 @@ jobs:
       - name: Resolve and install the newest allowed versions
         run: |
           uv lock --upgrade
-          uv sync --extra dev
+          uv sync --frozen --extra dev
           uv pip list
       - name: Test
-        run: uv run --no-sync pytest -q -p no:cacheprovider -m "not model"
+        run: >-
+          uv run --no-sync pytest -q -p no:cacheprovider -m "not model"
+          --deselect tests/test_lockfile.py::test_requirements_lock_is_the_export_of_uv_lock
 
   lowest:
     name: lowest direct deps / ubuntu / py3.11
@@ -65,7 +72,9 @@ jobs:
       - name: Resolve and install the oldest allowed direct versions
         run: |
           uv lock --resolution lowest-direct
-          uv sync --extra dev
+          uv sync --frozen --extra dev
           uv pip list
       - name: Test
-        run: uv run --no-sync pytest -q -p no:cacheprovider -m "not model"
+        run: >-
+          uv run --no-sync pytest -q -p no:cacheprovider -m "not model"
+          --deselect tests/test_lockfile.py::test_requirements_lock_is_the_export_of_uv_lock
