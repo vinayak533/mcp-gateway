@@ -620,7 +620,7 @@ jobs:
   the policy itself (`checks/*.yaml` with the policy in `checks/`) fails: a
   policy is not a test file. Keep test files in a folder of their own.
 
-This repository runs the action on its example policies on Linux, macOS and
+This repository runs the action on its example policies on Linux and
 Windows, and checks that a copy of the policy with one verdict broken fails
 with the annotation for that case (`.github/workflows/policy-test-action.yml`).
 

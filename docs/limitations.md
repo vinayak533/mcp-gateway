@@ -155,7 +155,7 @@ do yet. The reasoning behind each is in [threat-model.md](threat-model.md).
 - The terminal approver needs a controlling terminal, which GUI-launched
   clients (Claude Desktop) do not provide; use `web` there.
 - Symlink-escape tests are skipped on Windows without Developer Mode (they run
-  in CI on Linux and macOS); junction tests run on Windows without it. The 8.3
+  in CI on Linux); junction tests run on Windows without it. The 8.3
   short-name test is skipped on volumes where short names are disabled.
 - The Helm chart runs one replica (`Recreate`): approvals, rate limits and the
   audit log live in one process, so there is no high availability; a restart
