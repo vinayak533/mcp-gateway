@@ -140,6 +140,15 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   build with `--build-arg EMBED_MODEL=<model>` to match it. A test keeps the
   default equal to the config's.
 
+### Fixed
+- Relative paths in a symlinked `gateway.yaml` or `policies.yaml` (`cwd`,
+  `audit.path`, `allowed_dirs`, `relative_to`) started from the symlink
+  target's folder instead of the folder the file is listed in. In the Helm
+  chart's pod, whose ConfigMap is `gateway.yaml -> ..data/gateway.yaml`, the
+  audit log went to `/app/config/logs` on the read-only mount and the gateway
+  exited with status 3 (CrashLoopBackOff). `policies.yaml` was already looked
+  up in the listed folder; now its relative paths start there too.
+
 ### Security
 - Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which
   `make audit-deps` flags for 30 advisories fixed in 4.3.0 (among them

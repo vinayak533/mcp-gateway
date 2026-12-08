@@ -1233,12 +1233,25 @@ def _gateway_data(
     return data
 
 
+def folder_of(path: Path) -> Path:
+    """The folder a config file is listed in: its relative paths start here.
+
+    Not ``path.resolve().parent``, which follows a symlinked file to wherever its
+    target lives. Kubernetes mounts a ConfigMap as ``gateway.yaml ->
+    ..data/gateway.yaml`` with ``..data -> ..<timestamp>/``, so ``../logs`` would
+    land inside the read-only mount and ``cwd: ..`` on the mount itself; dotfile
+    managers (stow, chezmoi) symlink files the same way. Symlinked *folders* are
+    still followed, when the joined path is resolved.
+    """
+    return path.absolute().parent
+
+
 def load_gateway_config(path: Path, env: Mapping[str, str] | None = None) -> GatewayConfig:
     """Read, interpolate, override and validate gateway.yaml."""
     env = os.environ if env is None else env
     raw = _read_yaml(path, "gateway config", f"{ENV_PREFIX}CONFIG")
     check_version(path, raw)
-    return _validate_gateway(_gateway_data(raw, path, env), path, path.resolve().parent)
+    return _validate_gateway(_gateway_data(raw, path, env), path, folder_of(path))
 
 
 def builtin_gateway_config(env: Mapping[str, str] | None = None) -> GatewayConfig:
@@ -1255,7 +1268,7 @@ def builtin_gateway_config(env: Mapping[str, str] | None = None) -> GatewayConfi
 def _validate_policy(data: dict[str, Any], path: Path, where: str = "") -> PolicyConfig:
     check_version(path, data, where)
     try:
-        return PolicyConfig.model_validate(data, context={"base_dir": path.resolve().parent})
+        return PolicyConfig.model_validate(data, context={"base_dir": folder_of(path)})
     except ValidationError as exc:
         problems = _format_problems(exc, data)
         raise ConfigError(path, [f"{where}{p}" for p in problems]) from None

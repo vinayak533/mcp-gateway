@@ -125,6 +125,12 @@ servers:
 `env` and `headers` values are secrets: never logged, never in error messages,
 and masked if they appear in a log line or the audit log.
 
+Relative paths (`cwd`, `audit.path`, and in `policies.yaml` `allowed_dirs` and
+`relative_to`) start from the folder the file is listed in, even when the file
+itself is a symlink. A Kubernetes ConfigMap mounted at `/app/config` is
+`gateway.yaml -> ..data/gateway.yaml`, so `../logs` is `/app/logs`, not a folder
+inside the read-only mount. Symlinked folders on the way are followed.
+
 ### `search`
 
 | Key | Default | Meaning |

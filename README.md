@@ -193,7 +193,7 @@ background, so a slow first `npx` download never makes the client give up on it.
 - **The official MCP SDK client** against `server-everything` and
   `server-filesystem` behind the gateway: images, structured output, progress
   notifications, paginated resources, templates, prompts and concurrent calls.
-- **2455 automated test cases** from 821 test functions, counted with
+- **2456 automated test cases** from 822 test functions, counted with
   `pytest --collect-only -q`. They include 55 Hypothesis property tests and
   fuzzers, the 519 cases of the bypass corpus, and invariant checks
   ([how they are counted](docs/testing.md#how-many-tests)).
