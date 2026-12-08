@@ -97,6 +97,10 @@ jobs:
     needs: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      # make deps runs uv, which would otherwise want .python-version's 3.13 and
+      # may not download it (UV_PYTHON_DOWNLOADS=never): use setup-python's below.
+      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
