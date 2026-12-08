@@ -397,6 +397,9 @@ SAFE_FUNCTION_CLASSES = frozenset(
         "DateDiff",
         "UnixToTime",
         "TimeToUnix",
+        # `x AT TIME ZONE 'UTC'`: converts a value, reads nothing. sqlglot >= 30.38
+        # also reads sqlite's date('now') as CURRENT_TIMESTAMP AT TIME ZONE 'UTC'.
+        "AtTimeZone",
         # types
         "Typeof",
         # windows

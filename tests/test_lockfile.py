@@ -139,3 +139,32 @@ def test_every_job_that_installs_deps_pins_uv_to_its_python(workflow: Path) -> N
         env = {**data.get("env", {}), **job.get("env", {})}
         assert "UV_PYTHON" in env, f"{workflow.name}: job {name} runs make deps without UV_PYTHON"
         assert _setup_python_versions(job) == {str(env["UV_PYTHON"])}, f"{workflow.name}: {name}"
+
+
+UV_SYNC = re.compile(r"\buv\)?\s+sync\b", re.IGNORECASE)  # uv sync, $(UV) sync
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+
+
+@pytest.mark.parametrize(
+    "path", [*WORKFLOWS, ROOT / "Makefile", ROOT / "Dockerfile"], ids=lambda p: p.name
+)
+def test_every_uv_sync_installs_the_lock_as_it_stands(path: Path) -> None:
+    # A bare `uv sync` re-resolves uv.lock when it is out of step with pyproject.toml
+    # or with the strategy it was resolved by. nightly.yml's lowest job ran
+    # `uv lock --resolution lowest-direct` then `uv sync`, which put the newest
+    # versions back, so the lower bounds were never tested.
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if UV_SYNC.search(line) and not line.lstrip().startswith("#"):
+            assert "--locked" in line or "--frozen" in line, f"{path.name}: {line.strip()}"
+
+
+def test_every_deselected_test_exists() -> None:
+    # pytest ignores a --deselect that matches nothing, so a renamed test would
+    # quietly run again where a workflow meant to leave it out.
+    for workflow in WORKFLOWS:
+        text = workflow.read_text(encoding="utf-8")
+        for file, name in re.findall(r"--deselect[= ](\S+?\.py)::(\w+)", text):
+            source = (ROOT / file).read_text(encoding="utf-8")
+            assert re.search(rf"^def {name}\(", source, re.MULTILINE), (
+                f"{workflow.name} deselects {file}::{name}, which does not exist"
+            )
