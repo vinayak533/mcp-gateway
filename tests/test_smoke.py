@@ -21,7 +21,7 @@ from mcp_gateway.logging_setup import configure_logging
 
 
 def test_version_is_exposed() -> None:
-    assert mcp_gateway.__version__ == "0.1.0"
+    assert mcp_gateway.__version__ == "0.2.0"
 
 
 def test_logging_goes_to_given_stream_not_stdout(capsys: pytest.CaptureFixture[str]) -> None:

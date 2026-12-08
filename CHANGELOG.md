@@ -8,6 +8,8 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - Team mode for the approval page, `approval.web.team`: with OIDC identity,
   named admins (users or groups) decide other people's calls from their own
@@ -50,7 +52,7 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   that breaks an expected verdict fails with an annotation on the case's line,
   titled with its name. Inputs reach its steps only through environment
   variables and the files reach the gateway as separate arguments. CI runs it
-  on the example policies on Linux, macOS and Windows, and checks that a policy
+  on the example policies on Linux and Windows, and checks that a policy
   with one verdict broken fails with that case's annotation. See
   `docs/policies.md#policy-tests-in-ci-github-actions`.
 - `policy test` takes several files (every one runs; the worst result sets the
@@ -227,5 +229,6 @@ First public release, on [PyPI](https://pypi.org/project/mcp-gateway-guard/) and
   `slack`, `fetch`. `policy test`, `policy explain` and `policy suggest`.
 - npm launcher (`npx -y mcp-gateway-guard`) and a Docker image.
 
-[Unreleased]: https://github.com/vinayak533/mcp-gateway/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vinayak533/mcp-gateway/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/vinayak533/mcp-gateway/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vinayak533/mcp-gateway/releases/tag/v0.1.0

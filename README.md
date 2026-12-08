@@ -28,7 +28,7 @@ checked, approved when needed, and recorded.
   that `audit verify` checks ([approval](docs/configuration.md#approval),
   [audit](docs/configuration.md#audit)).
 
-**Status:** v0.1.0, alpha. The MCP tools, config files, CLI and audit format
+**Status:** v0.2.0, alpha. The MCP tools, config files, CLI and audit format
 follow [semantic versioning](docs/versioning.md), but while the version is 0.x
 a minor release may break them (announced in the changelog). Python imports and
 message wording are not covered. Known gaps: [limitations](docs/limitations.md).
