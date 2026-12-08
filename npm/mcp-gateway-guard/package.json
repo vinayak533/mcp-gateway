@@ -1,6 +1,6 @@
 {
   "name": "mcp-gateway-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Launcher for the mcp-gateway-guard MCP security gateway (a Python package): runs it with uvx or pipx.",
   "license": "MIT",
   "bin": {

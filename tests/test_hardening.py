@@ -146,6 +146,9 @@ def test_allowlist_dialects_and_extra_functions() -> None:
     pg = SqlRule(mode="allowlist", dialect="postgres")
     assert check_sql(pg, "SELECT now() - interval '1 day', string_agg(a, ',') FROM t") is None
     assert check_sql(pg, "SELECT x::int, a ILIKE 'b%' FROM t") is None
+    # AtTimeZone: written out here, and also what sqlglot >= 30.38 reads sqlite's
+    # date('now') as (CURRENT_TIMESTAMP AT TIME ZONE 'UTC').
+    assert check_sql(pg, "SELECT t AT TIME ZONE 'UTC', now() AT TIME ZONE 'Europe/London'") is None
     assert check_sql(pg, "SELECT current_setting('data_directory')") is not None
     assert check_sql(pg, "SELECT pg_read_file('/etc/passwd')") is not None
     extra = SqlRule(mode="allowlist", allow_functions=["pragma_table_info", "ZEROBLOB"])

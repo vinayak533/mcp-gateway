@@ -8,6 +8,8 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - Team mode for the approval page, `approval.web.team`: with OIDC identity,
   named admins (users or groups) decide other people's calls from their own
@@ -50,7 +52,7 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   that breaks an expected verdict fails with an annotation on the case's line,
   titled with its name. Inputs reach its steps only through environment
   variables and the files reach the gateway as separate arguments. CI runs it
-  on the example policies on Linux, macOS and Windows, and checks that a policy
+  on the example policies on Linux and Windows, and checks that a policy
   with one verdict broken fails with that case's annotation. See
   `docs/policies.md#policy-tests-in-ci-github-actions`.
 - `policy test` takes several files (every one runs; the worst result sets the
@@ -148,6 +150,19 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
   audit log went to `/app/config/logs` on the read-only mount and the gateway
   exited with status 3 (CrashLoopBackOff). `policies.yaml` was already looked
   up in the listed folder; now its relative paths start there too.
+- The SQL allowlist (`sql.mode: allowlist`) refused `AT TIME ZONE`
+  (`now() AT TIME ZONE 'UTC'` in PostgreSQL), and with sqlglot 30.38 or later
+  also SQLite's `date('now')`, which sqlglot now reads as
+  `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`. `AtTimeZone` only converts a value,
+  so it is now allowed.
+- The nightly dependency check never passed. Its lowest job ran `uv sync` after
+  `uv lock --resolution lowest-direct`, which re-resolved to the newest versions,
+  so the lower bounds in `pyproject.toml` were never tested; both jobs now
+  install the lock they resolved (`uv sync --frozen`). Both jobs also ran the
+  test that `requirements.lock` matches `uv.lock`, which fails by design once
+  the job re-resolves `uv.lock`; they now leave it out. Tests now check that every
+  `uv sync` in the workflows, Makefile and Dockerfile uses `--locked` or
+  `--frozen`, and that every test a workflow deselects exists.
 
 ### Security
 - Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which
@@ -214,5 +229,6 @@ First public release, on [PyPI](https://pypi.org/project/mcp-gateway-guard/) and
   `slack`, `fetch`. `policy test`, `policy explain` and `policy suggest`.
 - npm launcher (`npx -y mcp-gateway-guard`) and a Docker image.
 
-[Unreleased]: https://github.com/vinayak533/mcp-gateway/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vinayak533/mcp-gateway/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/vinayak533/mcp-gateway/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vinayak533/mcp-gateway/releases/tag/v0.1.0

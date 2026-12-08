@@ -1,9 +1,9 @@
 # Values for the mcp-gateway-guard chart. docs/operations.md#kubernetes explains them.
 
 image:
-  # The image release.yml publishes: tags {{version}} (0.1.0) and {{major}}.{{minor}} (0.1).
+  # The image release.yml publishes: tags {{version}} (0.2.0) and {{major}}.{{minor}} (0.2).
   repository: ghcr.io/vinayak533/mcp-gateway-guard
-  tag: "0.1.0"
+  tag: "0.2.0"
   # sha256:... pins the exact image and wins over tag. Recommended in production.
   digest: ""
   pullPolicy: IfNotPresent

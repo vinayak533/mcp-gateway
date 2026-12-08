@@ -156,7 +156,7 @@ kubectl port-forward svc/gw-mcp-gateway-guard 8080:8080   # then http://127.0.0.
 
 | Value | Default | What it does |
 | --- | --- | --- |
-| `image.repository`, `image.tag` | `ghcr.io/vinayak533/mcp-gateway-guard`, `0.1.0` | the image; `latest` is refused. Set `image.digest` (`sha256:...`) to pin the exact image |
+| `image.repository`, `image.tag` | `ghcr.io/vinayak533/mcp-gateway-guard`, `0.2.0` | the image; `latest` is refused. Set `image.digest` (`sha256:...`) to pin the exact image |
 | `auth.existingSecret`, `auth.existingSecretKey` | | a Secret you manage holding the bearer token clients send (recommended) |
 | `auth.token` | | or a token for the chart to store in a Secret it creates. Exactly one of the two is required: without a token the chart does not render, since the gateway refuses remote clients without one |
 | `config.gateway`, `config.policies` | the files in `config/` | `gateway.yaml` and `policies.yaml`, mounted read-only at `/app/config`; a change restarts the pod. `config.existingConfigMap` uses your own ConfigMap instead |

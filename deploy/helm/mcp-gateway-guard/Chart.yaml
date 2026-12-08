@@ -6,8 +6,8 @@ description: >-
 type: application
 # The chart's own version. appVersion is the gateway release the default image
 # tag (values.yaml image.tag) points at.
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/vinayak533/mcp-gateway
 sources:
