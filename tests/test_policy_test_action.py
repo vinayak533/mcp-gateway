@@ -1,7 +1,7 @@
 """The policy-test GitHub Action (actions/policy-test): its run step and its metadata.
 
 The install step needs the network and a runner; CI runs the whole action on
-Linux, macOS and Windows (.github/workflows/policy-test-action.yml), including a
+Linux and Windows (.github/workflows/policy-test-action.yml), including a
 broken policy that must fail with an annotation naming the case.
 """
 

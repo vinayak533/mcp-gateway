@@ -11,7 +11,7 @@ catch real bugs.
 | Property tests | `tests/test_properties_*.py` | every push and PR, 200 examples per test |
 | Bypass corpus | `bypass-corpus/`, `tests/test_bypass_corpus.py` | every push and PR, and every local commit (pre-commit hook) |
 | Invariant tests | `tests/test_invariants.py` | every push and PR |
-| Policy-test action, end to end | `actions/policy-test`, `.github/workflows/policy-test-action.yml` | every push, and PRs that touch it, the gateway or the examples; Linux, macOS, Windows, plus a broken policy that must fail |
+| Policy-test action, end to end | `actions/policy-test`, `.github/workflows/policy-test-action.yml` | every push, and PRs that touch it, the gateway or the examples; Linux, Windows, plus a broken policy that must fail |
 | Helm chart | `deploy/helm/mcp-gateway-guard`, `.github/workflows/helm.yml`, `tests/test_helm_chart.py` | helm lint, helm template + kubeconform and refused values on PRs that touch the chart or the image; a kind install that waits for `/readyz` and calls `search_tools`; the unit tests run everywhere |
 | Agent framework examples | `examples/agents/`, `tests/test_agent_examples.py` | the unit tests check the examples' gateway config, pins, timeouts, docs links and that no key is in them; running the examples (stdio and HTTP, `--fake`) is manual, with the commands in each README |
 | Fuzzers | `tests/fuzz/` | every push and PR (200 examples); nightly on Linux and Windows (20,000) |

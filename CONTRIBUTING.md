@@ -85,9 +85,9 @@ uploaded from a developer machine.
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `ci.yml` | push, PR | lint, mypy, tests + coverage on Linux, macOS, Windows x py3.11-3.13; pip-audit |
+| `ci.yml` | push, PR | lint, mypy, tests + coverage on Linux x py3.11-3.13; pip-audit |
 | `docker.yml` | PR (image inputs), main, nightly | build on amd64 and arm64, smoke-test `--check`, `--list-tools`, HTTP probes, SIGTERM |
-| `nightly.yml` | nightly | tests with the newest allowed dependencies (3 OSes) and the oldest allowed direct ones |
+| `nightly.yml` | nightly | tests with the newest allowed dependencies (Linux, Windows) and the oldest allowed direct ones |
 | `prove.yml` | nightly / weekly | long fuzz runs; mutation testing of `policy/` |
 | `scorecard.yml` | weekly, main | OpenSSF Scorecard |
 | `release.yml` | `v*` tag | build, SBOM, sign, attest, GitHub release, PyPI (gated), image |
