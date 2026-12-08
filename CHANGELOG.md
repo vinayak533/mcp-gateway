@@ -134,6 +134,11 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ### Changed
 - `pyjwt[crypto]` (2.15.1 or later) is a direct dependency; it was already
   installed as a dependency of `mcp`.
+- The Docker image's embedding model is a build argument, `EMBED_MODEL`
+  (default `BAAI/bge-base-en-v1.5`, as before). The image has no network at
+  runtime, so a `search.model` it did not bake in left search on keywords only;
+  build with `--build-arg EMBED_MODEL=<model>` to match it. A test keeps the
+  default equal to the config's.
 
 ### Security
 - Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which

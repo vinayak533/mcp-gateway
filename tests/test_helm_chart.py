@@ -46,6 +46,18 @@ def test_the_chart_ships_the_images_config() -> None:
         assert (CHART / "files" / name).read_bytes() == (ROOT / "config" / name).read_bytes()
 
 
+def test_the_image_bakes_the_model_its_config_names() -> None:
+    # The image has no network at runtime: a search.model it did not bake in
+    # leaves search on keywords only, with nothing failing.
+    from mcp_gateway.config import DEFAULT_MODEL  # noqa: PLC0415
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    baked = re.findall(r"^ARG EMBED_MODEL=(\S+)$", dockerfile, re.MULTILINE)
+    assert baked == [DEFAULT_MODEL]
+    assert "FastEmbedEmbedder(os.environ['EMBED_MODEL']" in dockerfile
+    assert load(ROOT / "config" / "gateway.yaml")["search"]["model"] == DEFAULT_MODEL
+
+
 def test_versions_match_the_release() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     chart = load(CHART / "Chart.yaml")

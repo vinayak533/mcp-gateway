@@ -129,7 +129,7 @@ and masked if they appear in a log line or the audit log.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `model` | `BAAI/bge-base-en-v1.5` | FastEmbed text model |
+| `model` | `BAAI/bge-base-en-v1.5` | FastEmbed text model. The Docker image bakes in only this one (it has no network at runtime); for another, build with `--build-arg EMBED_MODEL=<model>` |
 | `query_prefix` | BGE's retrieval instruction | prepended to queries (not documents) |
 | `min_score` | `0.45` | cosine similarity floor; below it, "no good match" |
 | `default_limit` / `max_limit` | `5` / `10` | results per `search_tools` call |
