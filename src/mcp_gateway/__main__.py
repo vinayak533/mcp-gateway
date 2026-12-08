@@ -313,13 +313,23 @@ def _policy_parser(commands: Any) -> None:
         "test",
         help="run sample calls from a file and check each gets the expected verdict",
         description=(
-            "FILE lists sample calls (tool, arguments) and the verdict each must get "
+            "Each FILE lists sample calls (tool, arguments) and the verdict each must get "
             "(expect: allow | deny | require_approval; optional rule: and check:). "
-            "Exit status 0 if all pass, 1 if any fails. See docs/policies.md."
+            "Exit status 0 if all pass, 1 if any fails, 2 if a file or its policy cannot "
+            "be read. See docs/policies.md."
         ),
     )
-    test.add_argument("file", type=Path)
+    test.add_argument("files", type=Path, nargs="+", metavar="FILE")
     test.add_argument("-v", "--verbose", action="store_true", help="also list passing cases")
+    test.add_argument(
+        "--format",
+        choices=["text", "github"],
+        default="text",
+        help=(
+            "github: also write an ::error annotation for each failing case, on its line "
+            "of FILE, for GitHub Actions (default: text)"
+        ),
+    )
     _config_options(test, sub=True)
 
     explain = sub.add_parser(
@@ -766,13 +776,62 @@ def _policy_in_use(args: argparse.Namespace, named: Path | None = None) -> tuple
 
 
 def _policy_test(args: argparse.Namespace) -> int:
+    """Every FILE is run, even after one fails, so a CI run reports them all.
+
+    The worst outcome sets the exit status: a file or policy that cannot be read
+    (2) over a failing case (1) over all passing (0).
+    """
     from mcp_gateway.policy import testing  # noqa: PLC0415
 
-    cases = testing.load_cases(args.file)
-    policy, source, _ = _policy_in_use(args, cases.policy)
-    results = testing.run_cases(policy, cases.tests)
-    testing.render_results(results, sys.stdout, source=source, verbose=args.verbose)
-    return EXIT_OK if all(r.passed for r in results) else EXIT_UNHEALTHY
+    github = args.format == "github"
+    status = EXIT_OK
+    totals = [0, 0]  # passed, failed
+    for i, path in enumerate(args.files):
+        if i:
+            sys.stdout.write("\n")
+        try:
+            cases = testing.load_cases(path)
+            policy, source, _ = _policy_in_use(args, cases.policy)
+        except ConfigError as exc:
+            if not github:
+                sys.stderr.write(f"mcp-gateway-guard policy test: {exc}\n")
+            else:
+                # The message names files as they are spelled; quote it so a file name
+                # cannot be read as a workflow command. Then one annotation a problem.
+                testing.write_quoted(sys.stdout, f"mcp-gateway-guard policy test: {exc}\n")
+                lines = testing.case_lines(path)
+                for problem in exc.problems:
+                    sys.stdout.write(
+                        testing.github_error(
+                            testing.annotation_path(exc.source),
+                            problem,
+                            line=testing.config_error_line(problem, lines)
+                            if Path(exc.source) == path
+                            else None,
+                            title="policy test: cannot read this file",
+                        )
+                    )
+            status = EXIT_CONFIG
+            continue
+        results = testing.run_cases(policy, cases.tests)
+        if github:
+            testing.render_github(
+                results, sys.stdout, source=source, test_file=path, verbose=args.verbose
+            )
+        else:
+            testing.render_results(results, sys.stdout, source=source, verbose=args.verbose)
+        failed = sum(not r.passed for r in results)
+        totals[0] += len(results) - failed
+        totals[1] += failed
+        if failed and status == EXIT_OK:
+            status = EXIT_UNHEALTHY
+    if len(args.files) > 1:
+        sys.stdout.write(
+            f"\n{len(args.files)} files: {totals[0]} passed, {totals[1]} failed"
+            + (", and a file could not be read" if status == EXIT_CONFIG else "")
+            + "\n"
+        )
+    return status
 
 
 def _policy_explain(args: argparse.Namespace) -> int:

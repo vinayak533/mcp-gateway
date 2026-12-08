@@ -1,0 +1,70 @@
+# mcp-gateway-guard policy test, as a composite GitHub Action.
+#
+#   - uses: vinayak533/mcp-gateway/actions/policy-test@<full commit SHA>
+#     with:
+#       files: |
+#         policy-tests/*.yaml
+#
+# Pin it to a full commit SHA: the gateway that runs is the one at that commit,
+# installed with the exact, hashed dependency versions of its uv.lock, into a
+# virtual environment under RUNNER_TEMP (your job's Python and PATH are left
+# alone). Each failing case becomes an ::error annotation on the line where the
+# case starts, titled with its name. See docs/policies.md ("Policy tests in CI").
+#
+# Inputs reach the steps only as environment variables (GitHub's advice against
+# script injection), and the steps are Python (policy_test.py), which passes
+# the files to the gateway as separate arguments: no shell reads them.
+name: mcp-gateway-guard policy test
+description: >-
+  Check MCP gateway policies against sample calls and their expected verdicts
+  (mcp-gateway-guard policy test); each failing case is annotated on its line.
+author: Vinayak
+
+inputs:
+  files:
+    description: >-
+      Policy test files, one path or glob pattern per line (** matches folders).
+      A pattern that matches no file fails the step.
+    required: true
+  policies:
+    description: >-
+      A policy file to test every case against, instead of the policy each test
+      file names with policy:.
+    required: false
+    default: ""
+  python-version:
+    description: The Python to install the gateway with (3.11 or later).
+    required: false
+    default: "3.12"
+  report:
+    description: Also write the output, annotations included, to this file.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # update-environment: false installs Python without putting it on PATH or
+    # changing the job's environment; the next step uses it by its path.
+    - name: Set up Python for the gateway
+      id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+        update-environment: false
+
+    - name: Install mcp-gateway-guard (this action's commit, locked dependencies)
+      id: install
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+      run: '"$PYTHON" "$GITHUB_ACTION_PATH/policy_test.py" install'
+
+    - name: Run the policy tests
+      shell: bash
+      env:
+        GATEWAY_PYTHON: ${{ steps.install.outputs.python }}
+        FILES: ${{ inputs.files }}
+        POLICIES: ${{ inputs.policies }}
+        REPORT: ${{ inputs.report }}
+      run: '"$GATEWAY_PYTHON" "$GITHUB_ACTION_PATH/policy_test.py" run'

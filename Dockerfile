@@ -37,9 +37,12 @@ COPY src ./src
 RUN uv sync --locked --no-editable --extra otel \
  && /opt/venv/bin/mcp-gateway-guard --version
 # Bake the model into the image (and nothing else from the network at runtime).
-RUN FASTEMBED_CACHE_PATH=/opt/models /opt/venv/bin/python -c \
-    "from pathlib import Path; from mcp_gateway.index import FastEmbedEmbedder; \
-FastEmbedEmbedder('BAAI/bge-base-en-v1.5', Path('/opt/models'), allow_download=True)"
+# It must match search.model in the gateway.yaml you mount; for another one, build
+# with --build-arg EMBED_MODEL=BAAI/bge-small-en-v1.5 (any model FastEmbed knows).
+ARG EMBED_MODEL=BAAI/bge-base-en-v1.5
+RUN FASTEMBED_CACHE_PATH=/opt/models EMBED_MODEL="${EMBED_MODEL}" /opt/venv/bin/python -c \
+    "import os; from pathlib import Path; from mcp_gateway.index import FastEmbedEmbedder; \
+FastEmbedEmbedder(os.environ['EMBED_MODEL'], Path('/opt/models'), allow_download=True)"
 
 FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 ARG VERSION=dev

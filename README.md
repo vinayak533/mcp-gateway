@@ -18,7 +18,7 @@ checked, approved when needed, and recorded.
 -->
 
 - **Default deny, decided on the arguments.** SQL statement allowlists, path
-  sandboxes that refuse `.env` and keys, argument limits. 481 known bypass
+  sandboxes that refuse `.env` and keys, argument limits. 519 known bypass
   payloads are re-checked on every commit ([bypass corpus](bypass-corpus/README.md)).
 - **No language model in any allow/deny decision.** Rules are YAML, and
   `policy explain` shows which rule and check decide a call
@@ -139,8 +139,9 @@ verdict    REQUIRE APPROVAL (a person must say yes to each call)
 reason     Changes files in the project.
 ```
 
-Built-in templates cover `filesystem`, `github`, `postgres`, `sqlite`, `slack`
-and `fetch`. For other servers, write rules in `policies.yaml`
+Built-in templates cover `filesystem`, `github`, `postgres`, `sqlite`, `slack`,
+`fetch`, `memory`, `brave-search`, `playwright`, `notion`, `stripe`, `gitlab`,
+`google-drive`, `aws` and `atlassian` (Jira and Confluence). For other servers, write rules in `policies.yaml`
 ([docs/policies.md](docs/policies.md)), or draft them from real traffic with
 `mcp-gateway-guard policy suggest`.
 
@@ -192,9 +193,9 @@ background, so a slow first `npx` download never makes the client give up on it.
 - **The official MCP SDK client** against `server-everything` and
   `server-filesystem` behind the gateway: images, structured output, progress
   notifications, paginated resources, templates, prompts and concurrent calls.
-- **2236 automated test cases** from 737 test functions, counted with
+- **2464 automated test cases** from 823 test functions, counted with
   `pytest --collect-only -q`. They include 55 Hypothesis property tests and
-  fuzzers, the 481 cases of the bypass corpus, and invariant checks
+  fuzzers, the 519 cases of the bypass corpus, and invariant checks
   ([how they are counted](docs/testing.md#how-many-tests)).
 
 | Search and performance (CPU only) | |

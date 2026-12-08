@@ -1,0 +1,2 @@
+# Install in the agent's own environment, not in mcp-gateway-guard's.
+openai-agents==0.26.2

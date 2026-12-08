@@ -1,0 +1,100 @@
+# Values for the mcp-gateway-guard chart. docs/operations.md#kubernetes explains them.
+
+image:
+  # The image release.yml publishes: tags {{version}} (0.1.0) and {{major}}.{{minor}} (0.1).
+  repository: ghcr.io/vinayak533/mcp-gateway-guard
+  tag: "0.1.0"
+  # sha256:... pins the exact image and wins over tag. Recommended in production.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# The bearer token MCP clients send (Authorization: Bearer ...). The gateway
+# refuses remote connections without one, so set exactly one of these:
+auth:
+  # A Secret you manage (recommended): its name, and the key holding the token.
+  existingSecret: ""
+  existingSecretKey: token
+  # Or a token for the chart to put in a Secret it creates. Pass it with
+  # --set-file or --set from a secret store; never commit a real token.
+  token: ""
+
+config:
+  # A ConfigMap you manage, with gateway.yaml and policies.yaml. When empty, the
+  # chart creates one from the two values below.
+  existingConfigMap: ""
+  # gateway.yaml and policies.yaml. Empty: the chart's copies of the files the
+  # image ships (config/ in the repository: three example servers, default deny).
+  gateway: ""
+  policies: ""
+
+# The audit log (/app/logs/audit.jsonl, JSON lines, rotated by the gateway).
+persistence:
+  # A PersistentVolumeClaim keeps it across restarts. With false it lives in an
+  # emptyDir and is lost with the pod: ship it elsewhere (extraContainers).
+  enabled: true
+  existingClaim: ""
+  storageClass: ""        # "" = the cluster's default
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# Starting points; measure under your own load. The search model needs most of
+# the memory.
+resources:
+  requests:
+    cpu: 100m
+    memory: 768Mi
+  limits:
+    memory: 1536Mi
+
+# Extra environment variables for the gateway, e.g. MCP_GATEWAY__POLICY__MODE
+# or the variables your downstream servers' config refers to.
+extraEnv: []
+
+# Sidecars, such as a log shipper that reads /app/logs (mount the "logs" volume).
+extraContainers: []
+extraVolumes: []
+extraVolumeMounts: []
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop:
+      - ALL
+
+probes:
+  # /livez answers once HTTP is up; /readyz once the downstream servers are
+  # connected (503 "starting" until then).
+  startup:
+    periodSeconds: 2
+    failureThreshold: 60
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3

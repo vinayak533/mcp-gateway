@@ -1,0 +1,38 @@
+# The gateway the agent framework examples start over stdio (examples/agents/*/).
+#
+# Each example runs, from the project root:
+#   mcp-gateway-guard --config examples/agents/gateway.yaml --policies config/policies.yaml
+# With config/policies.yaml, sqlite.delete_note is denied and sqlite.add_note
+# waits for a person to approve it.
+#
+# Over Streamable HTTP, start a gateway yourself with
+# examples/configs/gateway.http.yaml instead (see examples/agents/README.md).
+version: 1
+
+servers:
+  - name: weather
+    command: ${GATEWAY_PYTHON}
+    args: [examples/weather_server.py]
+    cwd: ../..                      # relative to this file: the project root
+  - name: sqlite
+    command: ${GATEWAY_PYTHON}
+    args: [examples/sqlite_server.py]
+    cwd: ../..
+    env:
+      SQLITE_DB_PATH: ${SQLITE_DB_PATH:-.cache/examples/example.db}
+  - name: files
+    command: ${GATEWAY_PYTHON}
+    args: [examples/file_server.py]
+    cwd: ../..
+    env:
+      FILE_SERVER_ROOT: ${FILE_SERVER_ROOT:-.cache/examples/files}
+
+# elicitation: asked in the agent's own client, if it supports MCP elicitation
+# (the Vercel AI SDK example does). web: otherwise a page on localhost, whose
+# URL with a one-time token the gateway logs as "approval page: ..." at startup.
+approval:
+  methods: [elicitation, web]
+  timeout_seconds: 300              # the examples' clients wait 330 s
+
+audit:
+  path: ../../logs/audit.jsonl

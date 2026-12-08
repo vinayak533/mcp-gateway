@@ -1,0 +1,4 @@
+# Install in the agent's own environment, not in mcp-gateway-guard's.
+llama-index-core==0.14.26
+llama-index-llms-openai==0.9.1
+llama-index-tools-mcp==0.7.0

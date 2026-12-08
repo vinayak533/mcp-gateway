@@ -9,6 +9,58 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [Unreleased]
 
 ### Added
+- Team mode for the approval page, `approval.web.team`: with OIDC identity,
+  named admins (users or groups) decide other people's calls from their own
+  browser with their bearer token, and the call's audit entry names both
+  (`principal` and the new `decided_by`). A decision is bound to the call's
+  fingerprint and taken once; it must be a same-origin JSON POST (CSRF). The
+  page also shows the newest audit entries with filters, the audit chain's
+  verification and the policy's last reload. Loopback by default;
+  `allow_remote` binds elsewhere with a warning; `separate_approver` stops
+  anyone deciding their own call. Design: `docs/design/team-mode.md`.
+- Agent framework examples, `examples/agents/`: the OpenAI Agents SDK,
+  LlamaIndex, CrewAI (Python) and the Vercel AI SDK (TypeScript), each over
+  stdio and Streamable HTTP, reporting a denial and waiting for an approval (on
+  the web page for the Python clients, through MCP elicitation for the AI
+  SDK). Each has its own README, pinned dependencies and a `--fake` mode that
+  needs no model or key; none is a dependency of the gateway. Linked from
+  `docs/agents.md`.
+- A Helm chart, `deploy/helm/mcp-gateway-guard`: the release image (tag pinned,
+  digest optional, `latest` refused) in Streamable HTTP mode, probes on `/livez`
+  and `/readyz`, the bearer token from a Secret (yours, or one the chart makes;
+  the chart does not render without one), config in a ConfigMap, the audit log
+  on a PersistentVolumeClaim, and a locked-down pod (non-root, read-only root
+  filesystem, no capabilities, no service account token) that its values
+  schema keeps locked. CI lints it, validates it with kubeconform and installs
+  it in kind, calling `search_tools` (`scripts/search_smoke.py`). See
+  `docs/operations.md#kubernetes`.
+- Nine more policy templates, each written for the tool names in its server's
+  source or official docs (linked, with the version or date read, at the top
+  of the rules): `memory`, `brave-search`, `playwright`, `notion`, `stripe`,
+  `gitlab`, `google-drive`, `aws` (the AWS MCP Server) and `atlassian`
+  (mcp-atlassian, Jira and Confluence). Reads run, writes need approval, and
+  tools that move money, delete for good, share files, run code or read
+  cookies are denied. Linear is not among them: it publishes no tool list.
+  Every template is now tested through `init --template` and through
+  `policy templates NAME --tests`, and `fetch` gained an unknown-tool sample.
+- A GitHub Action for policy tests, `actions/policy-test`: it installs the
+  gateway at the action's own commit (dependencies from that commit's
+  `uv.lock`, into a virtual environment under `RUNNER_TEMP`) and runs
+  `policy test` on the given files (paths or glob patterns), so a pull request
+  that breaks an expected verdict fails with an annotation on the case's line,
+  titled with its name. Inputs reach its steps only through environment
+  variables and the files reach the gateway as separate arguments. CI runs it
+  on the example policies on Linux, macOS and Windows, and checks that a policy
+  with one verdict broken fails with that case's annotation. See
+  `docs/policies.md#policy-tests-in-ci-github-actions`.
+- `policy test` takes several files (every one runs; the worst result sets the
+  exit status, 2 when a file or its policy cannot be read) and
+  `--format github`, which adds an `::error` annotation per failing case on the
+  line where it starts, and per unreadable file. The readable report is
+  printed between `stop-commands` markers so that case names cannot inject
+  workflow commands.
+- `examples/policy-tests/`: test files for `config/policies.yaml` and
+  `examples/configs/policies.readonly.yaml`.
 - `evals/search_experiments.py` and `docs/search-at-scale.md`: what was tried
   to keep tool search accurate at 1,000 tools (other tool documents, BM25 at
   several weights, two-stage search, a cross-encoder reranker), each chosen
@@ -82,6 +134,20 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ### Changed
 - `pyjwt[crypto]` (2.15.1 or later) is a direct dependency; it was already
   installed as a dependency of `mcp`.
+- The Docker image's embedding model is a build argument, `EMBED_MODEL`
+  (default `BAAI/bge-base-en-v1.5`, as before). The image has no network at
+  runtime, so a `search.model` it did not bake in left search on keywords only;
+  build with `--build-arg EMBED_MODEL=<model>` to match it. A test keeps the
+  default equal to the config's.
+
+### Fixed
+- Relative paths in a symlinked `gateway.yaml` or `policies.yaml` (`cwd`,
+  `audit.path`, `allowed_dirs`, `relative_to`) started from the symlink
+  target's folder instead of the folder the file is listed in. In the Helm
+  chart's pod, whose ConfigMap is `gateway.yaml -> ..data/gateway.yaml`, the
+  audit log went to `/app/config/logs` on the read-only mount and the gateway
+  exited with status 3 (CrashLoopBackOff). `policies.yaml` was already looked
+  up in the listed folder; now its relative paths start there too.
 
 ### Security
 - Locked `filelock` (a transitive dependency) at 4.3.3, up from 4.2.10, which

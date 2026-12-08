@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
+import httpx
 import mcp_types
 import pytest
 import yaml
@@ -30,9 +32,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jwt.algorithms import RSAAlgorithm
 
 from conftest import ROOT
+from mcp_gateway.approval import ApprovalOutcome, ApprovalRequest, fingerprint
+from mcp_gateway.approval_web import WebApprover
 from mcp_gateway.audit import AuditLog, verify_chain
 from mcp_gateway.checkpoint import check_log, read_checkpoints, write_checkpoint
-from mcp_gateway.config import OidcSettings, load_policy_config
+from mcp_gateway.config import OidcSettings, TeamSettings, load_policy_config
 from mcp_gateway.identity import AuthError, OidcVerifier
 from mcp_gateway.policy import PolicyConfig, PolicyEngine, RateLimiter
 from mcp_gateway.policy.labels import ANSWERED, LabelStore, expiries, source_hits
@@ -45,6 +49,7 @@ POLICY_CASES = ("sql.yaml", "paths.yaml", "arguments.yaml", "tools.yaml")
 TAINT = "taint.yaml"
 IDENTITY = "identity.yaml"
 AUDIT = "audit.yaml"
+APPROVALS = "approvals.yaml"
 _CHAR = re.compile(r"\{U\+([0-9A-Fa-f]{4,6})\}")
 _UNSET = object()
 
@@ -94,7 +99,7 @@ def all_cases(names: tuple[str, ...]) -> list[Any]:
 # --------------------------------------------------------------------------- #
 def test_corpus_ids_are_unique_and_cases_complete() -> None:
     seen: set[str] = set()
-    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT):
+    for name in (*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT, APPROVALS):
         for case in load(name):
             assert case.id not in seen, f"duplicate id {case.id}"
             seen.add(case.id)
@@ -104,7 +109,7 @@ def test_corpus_ids_are_unique_and_cases_complete() -> None:
 
 def test_every_corpus_file_is_run() -> None:
     files = {p.name for p in CORPUS.glob("*.yaml")} - {"policy.yaml"}
-    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT}
+    assert files == {*POLICY_CASES, "injection.yaml", TAINT, IDENTITY, AUDIT, APPROVALS}
 
 
 # --------------------------------------------------------------------------- #
@@ -414,3 +419,112 @@ def test_audit_tampering(case: Case, tmp_path: Path) -> None:
         _tamper(step, log, folder, Ed25519PrivateKey.generate())
     report = check_log(log, read_checkpoints(folder, key.public_key()))
     assert ("intact" if report.ok else "detected") == case.expected, (case.id, report.problems)
+
+
+# --------------------------------------------------------------------------- #
+# The team-mode approval page
+# --------------------------------------------------------------------------- #
+_PAGE_PEOPLE = {
+    "alice": Principal("alice@example.com", frozenset({"staff"})),
+    "dave": Principal("dave@example.com", frozenset({"gateway-admins"})),
+    "bob": Principal("bob@example.com", frozenset({"interns"})),
+    "carol": Principal("carol@example.com", frozenset({"staff"})),
+}
+
+
+class _PageTokens:
+    """Bearer tokens "<name>-token" for the people above; anything else is refused."""
+
+    async def verify(self, authorization: str | bytes | None) -> Principal:
+        value = authorization.decode() if isinstance(authorization, bytes) else authorization
+        scheme, _, token = (value or "").partition(" ")
+        person = _PAGE_PEOPLE.get(token.removesuffix("-token"))
+        if scheme != "Bearer" or not token.endswith("-token") or person is None:
+            raise AuthError("the token is not valid")
+        return person
+
+
+def _page_request(requester: str | None) -> ApprovalRequest:
+    return ApprovalRequest(
+        tool="sqlite.add_note",
+        arguments={"title": "hi", "body": "there"},
+        rule="sqlite.add_note",
+        reason="Writes to the database.",
+        correlation_id="cid",
+        requester=requester,
+    )
+
+
+def _page_headers(case: dict[str, Any], web: WebApprover) -> dict[str, str]:
+    who = case.get("as", "alice")
+    auth = {
+        "none": {},
+        "forged": {"Authorization": "Bearer forged-token-x"},
+        "basic": {"Authorization": "Basic alice-token"},
+        "url-token": {"X-Approval-Token": web.token},
+    }.get(who, {"Authorization": f"Bearer {who}-token"})
+    return {"Content-Type": case.get("content_type", "application/json"), **auth}
+
+
+def _page_value(name: str, value: Any, req: ApprovalRequest) -> Any:
+    """A body value from the corpus, with its placeholders filled in."""
+    if (name, value) == ("fingerprint", "other"):
+        return fingerprint(req.tool, {"title": "hi", "body": "DROP"})
+    if (name, value) == ("fingerprint", "upper"):
+        return req.fingerprint.upper()
+    return "x" * 5000 if value == "PAD5000" else value
+
+
+def _page_body(case: dict[str, Any], req: ApprovalRequest) -> bytes:
+    if "raw" in case:
+        return str(case["raw"]).encode()
+    body: dict[str, Any] = {"id": req.id, "fingerprint": req.fingerprint, "approve": True}
+    for name, value in (case.get("body") or {}).items():
+        body[name] = _page_value(name, value, req)
+    return json.dumps({k: v for k, v in body.items() if v is not None}).encode()
+
+
+@pytest.mark.parametrize("case", all_cases((APPROVALS,)))
+async def test_approval_page(case: Case) -> None:
+    data = case.data
+    team = TeamSettings.model_validate(
+        {
+            "admins": {"users": ["alice@example.com"], "groups": ["gateway-admins"]},
+            "separate_approver": True,
+        }
+    )
+    web = WebApprover(port=0, team=team, authenticator=_PageTokens())
+    requester = data.get("requester", "bob")
+    req = _page_request(None if requester == "none" else _PAGE_PEOPLE[requester].id)
+    outcomes: list[ApprovalOutcome] = []
+    async with anyio.create_task_group() as tg:
+        await tg.start(web.serve)
+
+        async def ask() -> None:
+            outcomes.append(await web.request(req, 0.4 if data.get("before") == "expire" else 30))
+
+        tg.start_soon(ask)
+        base = f"http://127.0.0.1:{web.port}"
+        async with httpx.AsyncClient(base_url=base) as http:
+            alice = {"Authorization": "Bearer alice-token", "Content-Type": "application/json"}
+            with anyio.fail_after(10):
+                while not (await http.get("/api/pending", headers=alice)).json()["pending"]:  # noqa: ASYNC110
+                    await anyio.sleep(0.02)
+            before = data.get("before")
+            if before in ("deny-first", "approve-first"):
+                first = {"id": req.id, "fingerprint": req.fingerprint}
+                first["approve"] = before == "approve-first"
+                assert (await http.post("/api/decide", json=first, headers=alice)).is_success
+            elif before == "expire":
+                await anyio.sleep(0.6)
+            sent = await http.request(
+                data.get("method", "POST"),
+                data.get("path", "/api/decide"),
+                content=_page_body(data, req),
+                headers={**_page_headers(data, web), **(data.get("headers") or {})},
+            )
+            assert sent.status_code == int(case.expected), (case.id, sent.text)
+            await anyio.sleep(0.05)
+        tg.cancel_scope.cancel()
+    state = "pending" if not outcomes else ("approved" if outcomes[0].approved else "rejected")
+    assert state == data.get("outcome", "pending"), case.id

@@ -15,8 +15,10 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from conftest import ROOT
 
@@ -108,3 +110,32 @@ def test_the_audit_runs_in_ci_against_the_hashed_lockfile() -> None:
     assert "requirements.lock" in recipe
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "make audit-deps" in ci
+
+
+def _installs_deps(job: dict[str, Any]) -> bool:
+    runs = [str(step.get("run", "")) for step in job.get("steps", [])]
+    return any(re.search(r"\bmake(\.ps1)? deps\b", run) for run in runs)
+
+
+def _setup_python_versions(job: dict[str, Any]) -> set[str]:
+    return {
+        str(step["with"]["python-version"])
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/setup-python@")
+    }
+
+
+@pytest.mark.parametrize(
+    "workflow", sorted((ROOT / ".github" / "workflows").glob("*.yml")), ids=lambda p: p.name
+)
+def test_every_job_that_installs_deps_pins_uv_to_its_python(workflow: Path) -> None:
+    # The Makefile forbids uv's own Python downloads, and .python-version names one
+    # version; a job that installs another with setup-python but does not say so
+    # in UV_PYTHON fails at `make deps` (helm.yml's kind install did).
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    for name, job in data.get("jobs", {}).items():
+        if not _installs_deps(job):
+            continue
+        env = {**data.get("env", {}), **job.get("env", {})}
+        assert "UV_PYTHON" in env, f"{workflow.name}: job {name} runs make deps without UV_PYTHON"
+        assert _setup_python_versions(job) == {str(env["UV_PYTHON"])}, f"{workflow.name}: {name}"

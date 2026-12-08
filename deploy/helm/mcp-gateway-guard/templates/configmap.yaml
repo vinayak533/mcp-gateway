@@ -1,0 +1,13 @@
+{{- if not .Values.config.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mcp-gateway-guard.configMapName" . }}
+  labels:
+    {{- include "mcp-gateway-guard.labels" . | nindent 4 }}
+data:
+  gateway.yaml: |
+    {{- .Values.config.gateway | default (.Files.Get "files/gateway.yaml") | nindent 4 }}
+  policies.yaml: |
+    {{- .Values.config.policies | default (.Files.Get "files/policies.yaml") | nindent 4 }}
+{{- end }}

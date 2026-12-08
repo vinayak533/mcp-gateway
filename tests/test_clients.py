@@ -13,6 +13,8 @@ import yaml
 from mcp_gateway import clients, paths, wizard
 from mcp_gateway.clients import CLIENTS, ConfigFile
 from mcp_gateway.config import load_config, load_runtime_settings
+from mcp_gateway.policy import templates
+from mcp_gateway.policy.testing import parse_cases, run_cases
 
 
 @pytest.fixture
@@ -384,6 +386,24 @@ def test_init_template_replaces_require_approval_for_matching_servers(
     assert engine.evaluate("notes_db.write_query", {"query": "DELETE FROM t"}).denied
     assert engine.evaluate("web.fetch", {"url": "https://example.com/"}).allowed
     assert engine.evaluate("weather.anything", {}).decision == "require_approval"
+
+
+@pytest.mark.parametrize("name", templates.names())
+def test_init_template_loads_every_template_and_its_samples_pass(
+    env: dict[str, str], project: Path, name: str
+) -> None:
+    template = templates.TEMPLATES[name]
+    entry = {"command": "npx", "args": ["-y", template.match[0]]}
+    place("claude-desktop", env, project, json.dumps({"mcpServers": {"srv": entry}}))
+    code, out = run_init(env, project, rewrite=False, templates=[name])
+    assert code == 0, out
+    assert f"srv: {name} template" in out
+    loaded = load_config(
+        load_runtime_settings(config=paths.config_dir(env) / "gateway.yaml"), env=env
+    )
+    cases = parse_cases({"tests": template.sample_cases("srv", project)}, project / "t.yaml")
+    failures = [r for r in run_cases(loaded.policies, cases.tests) if not r.passed]
+    assert not failures, [(f.case.label(f.index), f.problems) for f in failures]
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,52 @@
+# Sample calls and the verdict the strict, read-only example policy
+# (examples/configs/policies.readonly.yaml) must give each one: nothing writes,
+# deletes or leaves the sandbox, and nothing is left to an approval.
+#
+#   mcp-gateway-guard policy test examples/policy-tests/readonly.test.yaml
+version: 1
+policy: ../configs/policies.readonly.yaml
+tests:
+  - name: the weather needs a city
+    tool: weather.get_weather
+    arguments: {}
+    expect: deny
+    check: arguments.city
+  - name: the weather with a city
+    tool: weather.get_weather
+    arguments: {city: Oslo}
+    expect: allow
+  - name: describing a table by a plain name
+    tool: sqlite.describe_table
+    arguments: {table: notes}
+    expect: allow
+  - name: a table name that is not a plain name
+    tool: sqlite.describe_table
+    arguments: {table: "notes; DROP TABLE notes"}
+    expect: deny
+    check: arguments.table
+  - name: a read-only query runs
+    tool: sqlite.run_query
+    arguments: {sql: "SELECT count(*) FROM notes", max_rows: 10}
+    expect: allow
+  - name: more rows than the policy allows
+    tool: sqlite.run_query
+    arguments: {sql: "SELECT * FROM notes", max_rows: 1000}
+    expect: deny
+    check: arguments.max_rows
+  - name: adding a note has no rule here, so it is denied (not asked)
+    tool: sqlite.add_note
+    arguments: {title: x, body: y}
+    expect: deny
+  - name: deleting a note is denied
+    tool: sqlite.delete_note
+    arguments: {note_id: 1}
+    expect: deny
+  - name: writing a file is denied
+    tool: files.write_file
+    arguments: {path: notes.txt, content: hi}
+    expect: deny
+  - name: reading more than 64 KiB at once
+    tool: files.read_file
+    arguments: {path: hello.txt, max_bytes: 100000}
+    expect: deny
+    check: arguments.max_bytes

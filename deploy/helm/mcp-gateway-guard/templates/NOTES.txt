@@ -1,0 +1,15 @@
+mcp-gateway-guard is starting. The MCP endpoint is
+  http://{{ include "mcp-gateway-guard.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/mcp
+and clients send "Authorization: Bearer <token>" (Secret {{ include "mcp-gateway-guard.secretName" . }}).
+
+Try it from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "mcp-gateway-guard.fullname" . }} 8080:{{ .Values.service.port }}
+  curl http://127.0.0.1:8080/readyz
+
+The Service is plain HTTP: put TLS in front of it (an Ingress or a mesh) before
+anything outside the cluster connects.
+{{- if not .Values.persistence.enabled }}
+
+persistence.enabled is false: the audit log is lost when the pod goes. Ship it
+somewhere (extraContainers) or turn persistence on.
+{{- end }}

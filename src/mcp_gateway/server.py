@@ -376,6 +376,7 @@ class Gateway:
         self._idle = anyio.Event()
         self._idle.set()
         self._policy_reload_failed = False
+        self._policy_reload: dict[str, Any] = {"at": None, "ok": None, "message": None}
         secrets = [*iter_secret_values(cfg), *known_secrets()]
         self.audit = audit or AuditLog(
             cfg.audit.path,
@@ -406,7 +407,15 @@ class Gateway:
             if "terminal" in cfg.approval.methods:
                 self._approvers["terminal"] = TerminalApprover()
             if "web" in cfg.approval.methods:
-                self._approvers["web"] = WebApprover(cfg.approval.web.host, cfg.approval.web.port)
+                web = cfg.approval.web
+                self._approvers["web"] = WebApprover(
+                    web.host,
+                    web.port,
+                    team=web.team,
+                    authenticator=authenticator_for(cfg.serve) if web.team else None,
+                    status=self.status,
+                    audit_path=cfg.audit.path,
+                )
         self.elicitations = ElicitationApprovals()
         # What the model is shown (cleaned copies), and the schemas as the servers
         # sent them, which is what arguments are validated against.
@@ -707,6 +716,7 @@ class Gateway:
 
     def _on_policy_reload(self, ok: bool, message: str) -> None:
         self._policy_reload_failed = not ok
+        self._policy_reload = {"at": _iso(time.time()), "ok": ok, "message": message}
         extra: dict[str, Any] = {}
         if ok and self.policy.orphaned_labels:
             extra["labels_orphaned"] = self.policy.orphaned_labels
@@ -1087,6 +1097,8 @@ class Gateway:
                 return outcome
             record["approver"] = outcome.approver
             record["approval"] = outcome.detail
+            # Team mode: the admin who decided, next to who asked (principal).
+            record.update({"decided_by": outcome.decided_by} if outcome.decided_by else {})
             if not outcome.approved:
                 status: Status = {
                     "timeout": "approval_timeout",
@@ -1446,7 +1458,7 @@ class Gateway:
         if outcome is None:
             return ApprovalOutcome.deny("none", "unavailable")
         if outcome.approved and not await self._still_approvable(tool, arguments, req, ctx):
-            return ApprovalOutcome.deny(outcome.approver, "stale")
+            return ApprovalOutcome(False, outcome.approver, "stale", outcome.decided_by)
         return outcome
 
     @staticmethod
@@ -1530,6 +1542,7 @@ class Gateway:
             "blocked_changed_tools": sorted(self.changed_tools),
             "policy_version": self.policy.version,
             "policy_mode": self.config.policy.mode,
+            "policy_reload": dict(self._policy_reload),
             "pending_approvals": len(self.elicitations),
             "metrics": self.metrics.snapshot(),
         }

@@ -1,0 +1,23 @@
+{
+  "name": "mcp-gateway-guard-example-vercel-ai-sdk",
+  "private": true,
+  "type": "module",
+  "description": "A Vercel AI SDK agent whose MCP tools go through mcp-gateway-guard.",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.110",
+    "@ai-sdk/openai": "4.0.130",
+    "ai": "7.1.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

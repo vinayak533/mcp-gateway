@@ -125,11 +125,17 @@ servers:
 `env` and `headers` values are secrets: never logged, never in error messages,
 and masked if they appear in a log line or the audit log.
 
+Relative paths (`cwd`, `audit.path`, and in `policies.yaml` `allowed_dirs` and
+`relative_to`) start from the folder the file is listed in, even when the file
+itself is a symlink. A Kubernetes ConfigMap mounted at `/app/config` is
+`gateway.yaml -> ..data/gateway.yaml`, so `../logs` is `/app/logs`, not a folder
+inside the read-only mount. Symlinked folders on the way are followed.
+
 ### `search`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `model` | `BAAI/bge-base-en-v1.5` | FastEmbed text model |
+| `model` | `BAAI/bge-base-en-v1.5` | FastEmbed text model. The Docker image bakes in only this one (it has no network at runtime); for another, build with `--build-arg EMBED_MODEL=<model>` |
 | `query_prefix` | BGE's retrieval instruction | prepended to queries (not documents) |
 | `min_score` | `0.45` | cosine similarity floor; below it, "no good match" |
 | `default_limit` / `max_limit` | `5` / `10` | results per `search_tools` call |
@@ -152,7 +158,38 @@ and rerun `make eval-search` after changing models or tools.
 | --- | --- | --- |
 | `methods` | `[elicitation, terminal]` | tried in order; first available wins; none = deny |
 | `timeout_seconds` | `120` | no answer in time = deny |
-| `web.host` / `web.port` | `127.0.0.1` / `8765` | the approval page (loopback addresses only; port 0, or a port that is taken, picks a free one: the URL is in the log) |
+| `web.host` / `web.port` | `127.0.0.1` / `8765` | the approval page (loopback addresses only, unless `web.team.allow_remote`; port 0, or a port that is taken, picks a free one: the URL is in the log) |
+| `web.team` | none | team mode: an authenticated admin page; see below |
+
+#### Team mode (`approval.web.team`)
+
+Named admins decide other people's calls from their own browser, and the
+call's audit entry names both: `principal` (who asked) and `decided_by` (who
+decided). Needs `serve.transport: streamable_http` with `serve.auth.oidc`, and
+`web` in `methods` (put it first, or alone: with `elicitation` first, a client
+that supports it lets the requester approve their own call). Design and threat
+model: [design/team-mode.md](design/team-mode.md).
+
+```yaml
+approval:
+  methods: [web]
+  web:
+    team:
+      admins: {users: [alice@example.com], groups: [gateway-admins]}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `admins.users` / `admins.groups` | (one required) | exact names from the OIDC token's user and groups claims |
+| `allow_remote` | `false` | allow `web.host` to be a non-loopback address; the gateway logs a warning and the page shows one. Put TLS in front: bearer tokens cross the network |
+| `allowed_hosts` | `[]` | `Host` names the page answers to besides the loopback names (plain names or IPs, lowercase, no port) |
+| `separate_approver` | `false` | nobody may decide a call they asked for (nor a call with no named requester) |
+
+The page asks for a bearer token for the gateway's audience (how admins get
+one is up to the identity provider) and keeps it in the tab's
+`sessionStorage`. It shows the waiting calls with who asked, the newest audit
+entries with filters, the audit chain's verification and the policy's version
+and last reload. Policies are read-only here.
 
 Which method to use:
 

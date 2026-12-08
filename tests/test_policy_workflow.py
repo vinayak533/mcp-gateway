@@ -268,6 +268,42 @@ def test_every_template_loads_and_passes_its_own_samples(name: str, project: Pat
         assert len({c.expect for c in cases}) >= 2
 
 
+@pytest.mark.parametrize("name", templates.names())
+def test_a_deny_catch_all_has_a_sample_that_reaches_it(name: str, project: Path) -> None:
+    template = templates.TEMPLATES[name]
+    config = policy(templates.document("srv", template, project), base=project)
+    if config.rules[-1].decision != "deny":
+        pytest.skip("this template's catch-all asks a person instead")
+    unknown = [c for c in template.sample_cases("srv", project) if c.get("rule") == "srv.*"]
+    assert any(c["expect"] == "deny" for c in unknown), "no sample shows an unknown tool denied"
+
+
+SOURCED = [name for name in templates.names() if templates.TEMPLATES[name].source]
+
+
+@pytest.mark.parametrize("name", SOURCED)
+def test_sourced_templates_say_where_their_tool_names_come_from(name: str, project: Path) -> None:
+    template = templates.TEMPLATES[name]
+    assert template.source.startswith("https://")
+    opening = []
+    for line in template.rules.splitlines():
+        if not line.lstrip().startswith("#"):
+            break
+        opening.append(line)
+    assert template.source in "\n".join(opening), "the source link opens the rules"
+    expects = {c["expect"] for c in template.sample_cases("srv", project)}
+    assert expects == {"allow", "deny", "require_approval"}
+
+
+def test_the_ten_phase_three_templates_are_sourced() -> None:
+    # Roadmap 3.2 asked for ten; Linear has no published tool list (docs/policies.md).
+    wanted = {
+        "atlassian", "aws", "brave-search", "gitlab", "google-drive",
+        "memory", "notion", "playwright", "stripe",
+    }  # fmt: skip
+    assert wanted <= set(SOURCED)
+
+
 def test_templates_by_alias_and_detection() -> None:
     assert templates.get("FS") is templates.FILESYSTEM
     assert templates.get("web") is templates.FETCH
@@ -276,6 +312,25 @@ def test_templates_by_alias_and_detection() -> None:
     assert templates.detect(npx) is templates.FILESYSTEM
     assert templates.detect({"command": "uvx", "args": ["mcp-server-fetch"]}) is templates.FETCH
     assert templates.detect({"url": "https://api.githubcopilot.com/mcp/"}) is templates.GITHUB
+    memory = {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]}
+    assert templates.detect(memory) is templates.MEMORY
+    brave = {"command": "npx", "args": ["-y", "@brave/brave-search-mcp-server"]}
+    assert templates.detect(brave) is templates.BRAVE_SEARCH
+    playwright = {"command": "npx", "args": ["@playwright/mcp@latest"]}
+    assert templates.detect(playwright) is templates.PLAYWRIGHT
+    notion = {"command": "npx", "args": ["-y", "mcp-remote", "https://mcp.notion.com/mcp"]}
+    assert templates.detect(notion) is templates.NOTION
+    assert templates.detect({"url": "https://mcp.stripe.com"}) is templates.STRIPE
+    assert templates.detect({"url": "https://gitlab.com/api/v4/mcp"}) is templates.GITLAB
+    drive = {"url": "https://drivemcp.googleapis.com/mcp/v1"}
+    assert templates.detect(drive) is templates.GOOGLE_DRIVE
+    aws = {
+        "command": "uvx",
+        "args": ["mcp-proxy-for-aws@1.6.3", "https://aws-mcp.us-east-1.api.aws/mcp"],
+    }
+    assert templates.detect(aws) is templates.AWS
+    jira = {"command": "uvx", "args": ["mcp-atlassian"]}
+    assert templates.detect(jira) is templates.ATLASSIAN
     assert templates.detect({"command": "python", "args": ["weather.py"]}) is None
 
 
@@ -296,6 +351,21 @@ def test_templates_cli(project: Path, tmp_path: Path, capsys: pytest.CaptureFixt
     assert main(["policy", "test", str(tests_path), "--policies", str(policy_path)]) == 0
     capsys.readouterr()
     assert main(["policy", "templates", "nope"]) == 2
+
+
+@pytest.mark.parametrize("name", templates.names())
+def test_every_template_prints_a_policy_and_a_test_file_that_passes(
+    name: str, project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    printed = ["policy", "templates", name, "--server", "srv", "--project", str(project)]
+    assert main(printed) == 0
+    policy_path = tmp_path / "policies.yaml"
+    policy_path.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert main([*printed, "--tests"]) == 0
+    tests_path = tmp_path / "tests.yaml"
+    tests_path.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert main(["policy", "test", str(tests_path), "--policies", str(policy_path)]) == 0
+    assert " 0 failed" in capsys.readouterr().out
 
 
 def test_tilde_paths_are_denied(project: Path) -> None:

@@ -11,17 +11,20 @@ catch real bugs.
 | Property tests | `tests/test_properties_*.py` | every push and PR, 200 examples per test |
 | Bypass corpus | `bypass-corpus/`, `tests/test_bypass_corpus.py` | every push and PR, and every local commit (pre-commit hook) |
 | Invariant tests | `tests/test_invariants.py` | every push and PR |
+| Policy-test action, end to end | `actions/policy-test`, `.github/workflows/policy-test-action.yml` | every push, and PRs that touch it, the gateway or the examples; Linux, macOS, Windows, plus a broken policy that must fail |
+| Helm chart | `deploy/helm/mcp-gateway-guard`, `.github/workflows/helm.yml`, `tests/test_helm_chart.py` | helm lint, helm template + kubeconform and refused values on PRs that touch the chart or the image; a kind install that waits for `/readyz` and calls `search_tools`; the unit tests run everywhere |
+| Agent framework examples | `examples/agents/`, `tests/test_agent_examples.py` | the unit tests check the examples' gateway config, pins, timeouts, docs links and that no key is in them; running the examples (stdio and HTTP, `--fake`) is manual, with the commands in each README |
 | Fuzzers | `tests/fuzz/` | every push and PR (200 examples); nightly on Linux and Windows (20,000) |
 | Mutation testing | `policy/`, `make mutate` | weekly on Linux, fails below a minimum score |
 | Search eval and benchmarks | `evals/`, `benchmarks/` | by hand (`make eval-search`, `make bench`) |
 
 ## How many tests
 
-**2236 test cases from 737 test functions** (2026-12-07, Windows).
-Parametrization accounts for the difference: 114 of the functions run once per
-parameter set and produce 1613 of the cases. The count includes:
+**2464 test cases from 823 test functions** (2026-12-08, Windows).
+Parametrization accounts for the difference: 123 of the functions run once per
+parameter set and produce 1771 of the cases. The count includes:
 
-- the **481 cases of the bypass corpus**, one test case each, plus 3 tests
+- the **519 cases of the bypass corpus**, one test case each, plus 3 tests
   that check the corpus itself;
 - **55 Hypothesis tests**: 48 property tests, 6 fuzzers and 1 invariant
   property. Each counts as one test case, but every run tries up to 200
@@ -38,7 +41,7 @@ environment:
 .venv/bin/pytest --collect-only -q    # Windows: .venv\Scripts\pytest --collect-only -q
 ```
 
-The last line it prints is the count: `2236 tests collected`. No marker is
+The last line it prints is the count: `2464 tests collected`. No marker is
 deselected by default, so this collects everything `make test` runs: the
 `model` tests, the fuzzers in `tests/fuzz/` and the end-to-end tests. A test
 that is skipped on some systems (`skipif`) is still collected and counted.
@@ -142,7 +145,8 @@ get through are reported privately: [SECURITY.md](../SECURITY.md#bypass-challeng
 | `taint.yaml` (call sequences) | 39 | 34 | 5 |
 | `identity.yaml` (tokens and principals) | 64 | 58 | 6 |
 | `audit.yaml` (tampering after signed checkpoints) | 18 | 15 | 3 |
-| **all eight** | **481** | **402** | **79** |
+| `approvals.yaml` (the team-mode approval page) | 38 | 34 | 4 |
+| **all nine** | **519** | **436** | **83** |
 
 A case can also pin the *check* that must decide it and a phrase of the
 *reason*. A UNC path must be refused by the UNC check, before anything

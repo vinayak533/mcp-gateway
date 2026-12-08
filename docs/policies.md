@@ -448,6 +448,19 @@ someone chose rather than the bare default.
 | `sqlite` | `mcp-server-sqlite`, `examples/sqlite_server.py` | one `SELECT` per call, schema listing; writes denied |
 | `slack` | `@modelcontextprotocol/server-slack` | reads run (rate-limited); posting, replying and reacting need approval |
 | `fetch` (`web`) | `mcp-server-fetch` | public `https://` host names only (no `http`, localhost, IP addresses or user info), rate-limited |
+| `memory` | [`@modelcontextprotocol/server-memory` 2.2.3](https://github.com/modelcontextprotocol/servers/blob/e849e7cd19678b358ec1cd0465a74e122b6443c1/src/memory/index.ts) | reading the graph runs; creating, adding and deleting need approval (a page can plant false "memories" later sessions trust) |
+| `brave-search` (`brave`) | [`@brave/brave-search-mcp-server` 2.2.0](https://github.com/brave/brave-search-mcp-server/tree/4ec7ebb19cb86044357d0a4b1ccccdbd81cf5246/src/tools) | the seven searches run (rate-limited); `brave_answers` and `brave_summarizer`, which bill a paid AI plan, need approval |
+| `playwright` (`browser`) | [`@playwright/mcp` 0.0.86](https://github.com/microsoft/playwright-mcp/blob/1c3292069e5e04b6f206734eaa64464c6fc10cea/README.md) | snapshots, screenshots (plain file names only) and other looks run; navigation and new tabs only to public `https://` host names; clicks, typing, forms and request details need approval; `browser_evaluate`, `browser_run_code_unsafe`, file uploads and cookie or storage reads are denied |
+| `notion` | [Notion's hosted MCP server](https://developers.notion.com/guides/mcp/mcp-supported-tools) (`mcp.notion.com`, docs of 2026-11-11), through a stdio proxy such as `mcp-remote` | reads run (rate-limited); creating, editing, moving, deleting (to the Trash), commenting, calendar changes and agent sessions need approval |
+| `stripe` | [Stripe's hosted MCP server](https://docs.stripe.com/mcp) (`mcp.stripe.com`, docs read 2026-12-07), with an agent API key in `headers` | reads run (rate-limited); `stripe_api_write` (refunds, payouts, deletes), Atlas, recipients and feedback need approval; `send_money`, `transfer_money` and `convert_currency` are denied |
+| `gitlab` | [GitLab's MCP server](https://docs.gitlab.com/user/model_context_protocol/mcp_server_tools/) (`/api/v4/mcp`, GitLab 19.7 docs), with a personal access token in `headers` or through an OAuth proxy | reads run (rate-limited); every write (comments, merge requests, merges, commits, pipelines, manual jobs, Duo sessions, vulnerabilities) needs approval; `delete_pipeline` is denied. The docs list tools per toolset without a description each, so reads and writes were sorted by the toolset text and GitLab's `get_`/`list_` naming |
+| `google-drive` (`gdrive`, `drive`) | [Google's Drive MCP server](https://developers.google.com/workspace/drive/api/reference/mcp) (`drivemcp.googleapis.com`, docs of 2026-12-04), through a proxy that does Google OAuth | reading and search run (rate-limited); creating, changing, copying, commenting, access requests and trashing need approval; `share_file` is denied |
+| `aws` | [the AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html) (managed by AWS, through `mcp-proxy-for-aws`; docs read 2026-12-07) | documentation, skills, regions and task status run; `aws___run_script`, `aws___call_aws` and `aws___get_presigned_url` need approval. The superseded local `awslabs.aws-api-mcp-server` is not covered: its tools are denied |
+| `atlassian` (`jira`, `confluence`) | [`mcp-atlassian` v0.24.8](https://github.com/sooperset/mcp-atlassian/tree/29518e3a438c1f92ad71bd78e7f02bdd0d3ee06c/src/mcp_atlassian/servers), the best-known Jira and Confluence server | the 58 tools tagged read run (rate-limited); the 37 tagged write (create, edit, transition, comment, link, upload, restrictions) need approval; deleting issues, pages and attachments is denied |
+
+The newer templates link the source their tool names were read from, with the
+version or date, in the policy's opening comment. There is no Linear template:
+Linear's MCP docs (https://linear.app/docs/mcp) publish no tool list.
 
 Use them when setting up, or print one to paste into an existing policy:
 
@@ -493,7 +506,7 @@ A typical rollout: run in `audit-only` for a few days, draft a policy with
 
 ```bash
 mcp-gateway-guard --check                                   # schema and cross-references
-mcp-gateway-guard policy test checks/policy-tests.yaml      # sample calls and expected verdicts
+mcp-gateway-guard policy test checks/*.yaml                 # sample calls and expected verdicts
 mcp-gateway-guard policy explain files.read_file path=../x  # which rule and check decide one call
 mcp-gateway-guard policy suggest -o draft.yaml              # a draft allowlist from the audit log
 ```
@@ -532,8 +545,84 @@ tests:
 ```
 
 Every case starts with a fresh rate limiter, so cases never affect each other.
-The exit status is 0 when every case passes and 1 when any fails (`-v` lists
-the passing ones too), so it fits in CI or a pre-commit hook.
+The exit status is 0 when every case passes, 1 when any fails and 2 when a test
+file or its policy cannot be read (`-v` lists the passing cases too), so it fits
+in CI or a pre-commit hook. Several files run in one go
+(`policy test checks/*.yaml`); every file runs even after one fails, and the
+worst result sets the exit status. `examples/policy-tests/` holds the test files
+of the example policies.
+
+`--format github` prints the same report plus one
+[workflow command](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
+per failing case, which GitHub Actions shows as an annotation on the line where
+the case starts:
+
+```text
+::error file=checks/policy-tests.yaml,line=46,title=policy test failed%3A deleting a note is denied::expected deny, got allow (rule 'sqlite.delete_note', check decision: ...)
+```
+
+A test file or policy that cannot be read is annotated too (on the line of the
+YAML error or of the case it names, when there is one). The readable report is
+printed between `stop-commands` markers with a random token, so a case name or
+reason holding `::` and a newline is never read as a command; in the
+annotations those characters are escaped.
+
+### Policy tests in CI (GitHub Actions)
+
+`actions/policy-test` is a composite action that installs the gateway and runs
+`policy test --format github` on your files, so a pull request that changes a
+verdict fails with an annotation naming the case:
+
+```yaml
+# .github/workflows/policy.yml in your repository
+name: Policy
+on:
+  pull_request:
+    paths: [policies.yaml, policy-tests/**]
+permissions:
+  contents: read
+jobs:
+  policy-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: vinayak533/mcp-gateway/actions/policy-test@<full commit SHA>
+        with:
+          files: |
+            policy-tests/*.yaml
+```
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `files` | (required) | test files, one path or glob pattern per line (`**` matches folders); a pattern that matches no file fails the step |
+| `policies` | | test every file against this policy instead of the one each file names with `policy:` |
+| `python-version` | `3.12` | the Python the gateway is installed with (3.11 or later) |
+| `report` | | also write the output, annotations included, to this file (to upload, or to check in a later step) |
+
+- **Pin it to a full commit SHA**, as you would any third-party action. The
+  gateway that runs is the one at that commit, installed with the exact,
+  hashed dependency versions of that commit's `uv.lock` (runtime dependencies
+  only), so the action and the gateway can never disagree. It needs no secrets
+  and only `contents: read`.
+- It installs into a virtual environment under `RUNNER_TEMP` with a Python from
+  `actions/setup-python` (`update-environment: false`): your job's Python and
+  `PATH` are left as they were.
+- Inputs reach the action's steps only as environment variables, and the files
+  reach the gateway as separate arguments (the steps are Python, in
+  `actions/policy-test/policy_test.py`): a file name or pattern such as
+  `$(touch x).yaml` is a file name, nothing more.
+- Paths in annotations are relative to the working folder, which is the
+  repository root unless you change it; run the action from there so GitHub
+  can place them on the pull request's files.
+- A test file's `policy:` is relative to the test file. A glob that also matches
+  the policy itself (`checks/*.yaml` with the policy in `checks/`) fails: a
+  policy is not a test file. Keep test files in a folder of their own.
+
+This repository runs the action on its example policies on Linux, macOS and
+Windows, and checks that a copy of the policy with one verdict broken fails
+with the annotation for that case (`.github/workflows/policy-test-action.yml`).
 
 ### `policy explain`
 

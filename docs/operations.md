@@ -140,3 +140,50 @@ servers are stopped, telemetry is flushed and `gateway.stop` is audited with
 the reason (a call cut off by the deadline is audited as `cancelled`). A second
 signal skips the wait. `docker stop` sends SIGTERM, so give it at least the
 grace period: `docker stop --time 20`.
+
+## Kubernetes
+
+A Helm chart lives in `deploy/helm/mcp-gateway-guard`. It runs the image
+`release.yml` publishes (`ghcr.io/vinayak533/mcp-gateway-guard`, tags
+`{{version}}` such as `0.1.0` and `{{major}}.{{minor}}` such as `0.1`) in
+Streamable HTTP mode behind a ClusterIP Service on port 8080.
+
+```bash
+kubectl create secret generic gw-token --from-literal=token="$(openssl rand -hex 24)"
+helm install gw deploy/helm/mcp-gateway-guard --set auth.existingSecret=gw-token
+kubectl port-forward svc/gw-mcp-gateway-guard 8080:8080   # then http://127.0.0.1:8080/mcp
+```
+
+| Value | Default | What it does |
+| --- | --- | --- |
+| `image.repository`, `image.tag` | `ghcr.io/vinayak533/mcp-gateway-guard`, `0.1.0` | the image; `latest` is refused. Set `image.digest` (`sha256:...`) to pin the exact image |
+| `auth.existingSecret`, `auth.existingSecretKey` | | a Secret you manage holding the bearer token clients send (recommended) |
+| `auth.token` | | or a token for the chart to store in a Secret it creates. Exactly one of the two is required: without a token the chart does not render, since the gateway refuses remote clients without one |
+| `config.gateway`, `config.policies` | the files in `config/` | `gateway.yaml` and `policies.yaml`, mounted read-only at `/app/config`; a change restarts the pod. `config.existingConfigMap` uses your own ConfigMap instead |
+| `persistence.*` | on, 1Gi, `ReadWriteOnce` | a PersistentVolumeClaim for `/app/logs`, where the audit log is written |
+| `extraContainers`, `extraVolumes`, `extraVolumeMounts` | | sidecars, such as a log shipper that tails `/app/logs/audit.jsonl` (mount the `logs` volume) |
+| `resources` | requests 100m / 768Mi, limit 1536Mi | starting values; the search model takes most of the memory |
+| `probes.*` | | startup and liveness on `/livez`, readiness on `/readyz` (503 until the downstream servers are connected) |
+
+What the chart fixes rather than offers:
+
+- **One replica, `Recreate`.** Approvals, rate limits and the audit log live
+  in one process and the log volume is `ReadWriteOnce`, so two pods never run
+  at once.
+- **Locked-down pod.** Non-root (uid 10001, the image's user), read-only root
+  filesystem, every capability dropped, no privilege escalation, the
+  `RuntimeDefault` seccomp profile, and `automountServiceAccountToken: false`
+  (the gateway never talks to the Kubernetes API). The values schema refuses
+  values that loosen these. Writable folders are `emptyDir`s: `/app/.cache`
+  (the example servers' data), `/home/gateway` (the gateway's state and cache
+  folders) and `/tmp`.
+- **Plain HTTP inside the cluster.** Put TLS in front (an Ingress or a mesh)
+  before anything outside the cluster connects.
+
+Downstream servers run inside the gateway's container, so a `stdio` server
+needs its command in the image: build your own image `FROM` this one, or point
+the gateway at HTTP servers. CI (`.github/workflows/helm.yml`) lints the chart,
+validates the rendered manifests with kubeconform, checks the values it must
+refuse, and installs it in a kind cluster with an image built from the commit,
+then waits for `/readyz`, calls `search_tools` with the token and checks the
+audit log landed on the volume.

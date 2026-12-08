@@ -1,0 +1,18 @@
+apiVersion: v2
+name: mcp-gateway-guard
+description: >-
+  MCP security gateway: one endpoint for many MCP servers, with tool search, a
+  default-deny policy firewall, approvals and an audit log.
+type: application
+# The chart's own version. appVersion is the gateway release the default image
+# tag (values.yaml image.tag) points at.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/vinayak533/mcp-gateway
+sources:
+  - https://github.com/vinayak533/mcp-gateway
+keywords:
+  - mcp
+  - security
+  - gateway

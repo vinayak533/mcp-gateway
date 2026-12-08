@@ -318,7 +318,7 @@ Only after the tasks above.
 
 Goal: easy to adopt for teams, and present where developers already work.
 
-### [ ] 3.1 GitHub Action for policy tests
+### [x] 3.1 GitHub Action for policy tests
 
 Let teams review policy changes like code. `mcp-gateway-guard policy test FILE`
 already exists (exit 0 if all pass, 1 otherwise).
@@ -332,7 +332,13 @@ already exists (exit 0 if all pass, 1 otherwise).
 **Done when:** a pull request that breaks an expected verdict fails with an
 annotation naming the case.
 
-### [ ] 3.2 Ten more policy templates
+Done: `actions/policy-test` (installs the gateway at the action's own commit,
+with that commit's locked dependencies) and `policy test --format github`.
+CI (`policy-test-action.yml`) runs it on `examples/policy-tests/` on three
+OSes and checks that a policy with one verdict broken fails with that case's
+annotation.
+
+### [x] 3.2 Ten more policy templates
 
 Built-in templates today: `filesystem`, `github`, `postgres`, `sqlite`,
 `slack`, `fetch`.
@@ -348,7 +354,13 @@ Built-in templates today: `filesystem`, `github`, `postgres`, `sqlite`,
 **Done when:** each new template loads with `init --template NAME` and has a
 passing `policy test` file.
 
-### [ ] 3.3 Helm chart
+Done: nine templates (`memory`, `brave-search`, `playwright`, `notion`,
+`stripe`, `gitlab`, `google-drive`, `aws`, `atlassian`), each sourced and
+tested through `init --template` and `policy templates NAME --tests`.
+Linear was skipped: its docs (https://linear.app/docs/mcp) list no tools,
+and the only named list is a deprecated community server.
+
+### [x] 3.3 Helm chart
 
 The release workflow already publishes a multi-arch image to GHCR with
 provenance and SBOM. Add Kubernetes deployment on top.
@@ -364,7 +376,14 @@ provenance and SBOM. Add Kubernetes deployment on top.
 **Done when:** `helm install` on a local `kind` cluster passes its readiness
 probe and serves `search_tools`.
 
-### [ ] 3.4 Agent framework examples
+Done, **kind install unverified**: the chart, `helm.yml` (lint, template +
+kubeconform, refused values, kind install that waits for readiness and calls
+`search_tools`) and `tests/test_helm_chart.py`. helm lint, helm template and
+kubeconform ran locally (Helm 4.3.3, kubeconform 0.8.0); the kind job has not
+run, since the machine it was written on has no Docker or kind. The smoke
+script was run against a local HTTP gateway.
+
+### [x] 3.4 Agent framework examples
 
 `docs/agents.md` covers Claude Code, Claude Desktop and LangGraph.
 
@@ -378,7 +397,12 @@ probe and serves `search_tools`.
 **Done when:** each example runs against the example servers with the
 commands in its README.
 
-### [ ] 3.5 Team mode: approvals queue and audit viewer
+Done: `examples/agents/` (OpenAI Agents SDK, LlamaIndex, CrewAI, Vercel AI
+SDK). Each `--fake` path was run over stdio and HTTP against the example
+servers, with a denial and an approval (and a refused approval); the
+real-model paths need `OPENAI_API_KEY` and were not run.
+
+### [x] 3.5 Team mode: approvals queue and audit viewer
 
 Needs 2.3 (identity) first.
 
@@ -392,6 +416,11 @@ Needs 2.3 (identity) first.
 
 **Done when:** an admin can approve another user's call from the page, and
 the audit entry names both people.
+
+Done: `approval.web.team` ([design](docs/design/team-mode.md)).
+`tests/test_team_mode.py` runs the Done-when end to end over HTTP with OIDC
+(bob's call, alice approves from the page, the entry has `principal` and
+`decided_by`); `bypass-corpus/approvals.yaml` holds 38 attack and allow cases.
 
 ### [ ] 3.6 Stretch: VS Code extension
 
@@ -408,4 +437,4 @@ stable.
 | --- | --- | --- |
 | 1. Credibility | 1.1-1.6 | 5 / 6 |
 | 2. Security and scale | 2.1-2.7 | 6 / 7 |
-| 3. Ecosystem | 3.1-3.6 | 0 / 6 |
+| 3. Ecosystem | 3.1-3.6 | 5 / 6 |

@@ -1,0 +1,75 @@
+# Firewall rules. The default decision is DENY: any tool without a rule is
+# blocked, and `default` cannot be set to anything else.
+#
+# Every call is checked against these rules (see docs/policies.md). Edits are
+# picked up while the gateway runs; an invalid edit is rejected and the
+# previous policy stays in force.
+#
+# A rule matches "<server>.<tool>" exactly, or every tool of a server with
+# "<server>.*" (an exact rule wins over a wildcard). An allow or
+# require_approval decision applies only if all of the rule's constraints pass;
+# otherwise the call is denied.
+#
+# Relative paths in `allowed_dirs` resolve against this file's folder.
+# There are deliberately no environment-variable overrides for this file.
+version: 1
+default: deny
+
+# What every rule for a server shares. The SQL dialect is pinned here, once per
+# database, so no SQL rule can parse its queries as some other dialect.
+servers:
+  sqlite: {sql_dialect: sqlite}
+
+rules:
+  - tool: weather.*
+    decision: allow
+    reason: Read-only fake data.
+    arguments:
+      city: {max_length: 80}
+
+  - tool: sqlite.list_tables
+    decision: allow
+
+  - tool: sqlite.describe_table
+    decision: allow
+
+  - tool: sqlite.run_query
+    decision: allow
+    reason: Read-only queries only.
+    sql:
+      argument: sql
+      allowed_statements: [select]
+      mode: allowlist   # only constructs and functions known to be read-only
+      max_length: 5000
+    arguments:
+      max_rows: {minimum: 1, maximum: 500}
+    rate_limit: {max_calls: 30, per_seconds: 60}
+
+  - tool: sqlite.add_note
+    decision: require_approval
+    reason: Writes to the database.
+
+  - tool: sqlite.delete_note
+    decision: deny
+    reason: Destructive; not available to agents.
+
+  - tool: files.list_directory
+    decision: allow
+    paths:
+      - argument: path
+        allowed_dirs: [../.cache/examples/files]
+
+  - tool: files.read_file
+    decision: allow
+    paths:
+      - argument: path
+        allowed_dirs: [../.cache/examples/files]
+
+  - tool: files.write_file
+    decision: require_approval
+    reason: Changes files on disk.
+    paths:
+      - argument: path
+        allowed_dirs: [../.cache/examples/files]
+    arguments:
+      content: {max_length: 100000}

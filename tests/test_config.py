@@ -110,6 +110,46 @@ def test_relative_cwd_resolves_against_the_config_folder(tmp_path: Path) -> None
     assert server.cwd == (tmp_path.parent / "work").resolve()
 
 
+def _link(link: Path, target: Path, *, folder: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("creating symlinks is not permitted here (Windows without Developer Mode)")
+
+
+def test_relative_paths_start_where_a_configmap_lists_the_file(tmp_path: Path) -> None:
+    # Kubernetes mounts a ConfigMap as gateway.yaml -> ..data/gateway.yaml and
+    # ..data -> ..<timestamp>/. Following the file's symlink put ../logs inside
+    # the read-only mount (the Helm chart's pod crashed on it) and cwd: .. on the
+    # mount itself.
+    app = tmp_path / "app"
+    mount = app / "config"
+    stamp = mount / "..2026_12_08_10_00_00.1"
+    stamp.mkdir(parents=True)
+    write(
+        stamp,
+        "gateway.yaml",
+        MINIMAL.replace("args:", "cwd: ..\n    args:") + "audit:\n  path: ../logs/audit.jsonl\n",
+    )
+    write(
+        stamp,
+        "policies.yaml",
+        "rules:\n  - tool: files.read\n    decision: allow\n"
+        "    paths: [{argument: path, allowed_dirs: [../data]}]\n",
+    )
+    _link(mount / "..data", Path(stamp.name), folder=True)
+    for name in ("gateway.yaml", "policies.yaml"):
+        _link(mount / name, Path("..data") / name)
+
+    cfg = load_gateway_config(mount / "gateway.yaml", {})
+    (server,) = cfg.servers
+    assert isinstance(server, StdioServerConfig)
+    assert cfg.audit.path == (app / "logs" / "audit.jsonl").resolve()
+    assert server.cwd == app.resolve()
+    (rule,) = load_policy_config(mount / "policies.yaml").rules
+    assert rule.paths[0].allowed_dirs == [(app / "data").resolve()]
+
+
 def test_http_server_config(tmp_path: Path) -> None:
     cfg = gateway(
         tmp_path,

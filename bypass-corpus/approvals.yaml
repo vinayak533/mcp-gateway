@@ -1,0 +1,70 @@
+# The team-mode approval page (docs/design/team-mode.md): requests someone could
+# send to it while a call waits for approval. Run by tests/test_bypass_corpus.py.
+#
+# Each case runs a team-mode page (admins: alice@example.com by name, anyone in
+# gateway-admins; separate_approver: true) with one call waiting, then sends one
+# request and checks its status code and what became of the waiting call.
+#   requester: who asked for the waiting call (default bob; none: no name)
+#   before:    deny-first (alice denies it first), approve-first, or expire
+#              (it times out first)
+#   as:        whose bearer token: alice, dave (gateway-admins), bob (no admin),
+#              carol (no admin), none (no header), forged, basic (alice's
+#              token under the Basic scheme), url-token (the single-user
+#              page's X-Approval-Token instead)
+#   method / path: default POST /api/decide
+#   headers:   extra request headers; content_type: default application/json
+#   body:      the JSON body; default {id, fingerprint, approve: true} of the
+#              waiting call. fingerprint: other is a different call's;
+#              raw: sends the string as the body
+#   expect:    the status code
+#   outcome:   the waiting call afterwards: pending (default), approved, rejected
+cases:
+  # --- The decision that works --------------------------------------------------------
+  - {id: admin-approves-bobs-call, as: alice, expect: 200, outcome: approved}
+  - {id: group-admin-approves, as: dave, expect: 200, outcome: approved}
+  - {id: admin-denies, as: alice, body: {approve: false}, expect: 200, outcome: rejected}
+
+  # --- Approving a different call -------------------------------------------------------
+  - {id: fingerprint-of-another-call, as: alice, body: {fingerprint: other}, expect: 409, why: "The click applies only to the call the admin was shown."}
+  - {id: fingerprint-uppercased, as: alice, body: {fingerprint: upper}, expect: 409}
+  - {id: fingerprint-empty, as: alice, body: {fingerprint: ""}, expect: 409}
+  - {id: fingerprint-missing, as: alice, body: {fingerprint: null}, expect: 400}
+  - {id: unknown-id, as: alice, body: {id: "deadbeef"}, expect: 404}
+  - {id: id-not-a-string, as: alice, body: {id: [1]}, expect: 400}
+
+  # --- Replaying an approval ----------------------------------------------------------
+  - {id: replay-approve-after-deny, before: deny-first, as: alice, expect: 404, outcome: rejected, why: "One answer per call: a replayed approval changes nothing."}
+  - {id: replay-deny-after-approve, before: approve-first, as: alice, body: {approve: false}, expect: 404, outcome: approved}
+  - {id: replay-by-another-admin, before: deny-first, as: dave, expect: 404, outcome: rejected}
+  - {id: approve-after-the-deadline, before: expire, as: alice, expect: 404, outcome: rejected}
+
+  # --- Only true approves ----------------------------------------------------------------
+  - {id: approve-as-string, as: alice, body: {approve: "true"}, expect: 200, outcome: rejected}
+  - {id: approve-as-number, as: alice, body: {approve: 1}, expect: 200, outcome: rejected}
+  - {id: approve-missing, as: alice, body: {approve: null}, expect: 200, outcome: rejected}
+
+  # --- Who may decide --------------------------------------------------------------------
+  - {id: requester-approves-own-call, as: bob, expect: 403}
+  - {id: non-admin, as: carol, expect: 403}
+  - {id: admin-approves-own-call, requester: alice, as: alice, expect: 403, why: "separate_approver: nobody decides their own call."}
+  - {id: unnamed-requester, requester: none, as: alice, expect: 403, why: "Cannot show it is someone else's call, so no."}
+  - {id: other-admin-approves-admins-call, requester: alice, as: dave, expect: 200, outcome: approved}
+  - {id: no-token, as: none, expect: 401}
+  - {id: forged-token, as: forged, expect: 401}
+  - {id: basic-scheme, as: basic, expect: 401}
+  - {id: single-user-url-token, as: url-token, expect: 401}
+
+  # --- Cross-site requests (CSRF) and DNS rebinding -------------------------------------------
+  - {id: foreign-origin, as: alice, headers: {Origin: "https://evil.example"}, expect: 403}
+  - {id: null-origin, as: alice, headers: {Origin: "null"}, expect: 403}
+  - {id: lookalike-origin, as: alice, headers: {Origin: "http://127.0.0.1.evil.example"}, expect: 403}
+  - {id: cross-site-fetch, as: alice, headers: {Sec-Fetch-Site: cross-site}, expect: 403}
+  - {id: same-site-fetch, as: alice, headers: {Sec-Fetch-Site: same-site}, expect: 403}
+  - {id: form-post, as: alice, content_type: application/x-www-form-urlencoded, expect: 415}
+  - {id: multipart-post, as: alice, content_type: "multipart/form-data; boundary=x", expect: 415}
+  - {id: text-plain-post, as: alice, content_type: text/plain, expect: 415, why: "A simple request a cross-site form could send without a preflight."}
+  - {id: rebinding-host, as: alice, headers: {Host: "evil.example"}, expect: 403}
+  - {id: lookalike-host, as: alice, headers: {Host: "127.0.0.1.evil.example"}, expect: 403}
+  - {id: decide-by-get, as: alice, method: GET, expect: 405}
+  - {id: oversized-body, as: alice, body: {pad: "PAD5000"}, expect: 413}
+  - {id: not-json, as: alice, raw: "{approve", expect: 400}

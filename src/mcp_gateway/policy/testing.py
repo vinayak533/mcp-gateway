@@ -46,16 +46,23 @@ Who calls (docs/design/identity.md)::
         expect: allow
 
 Without ``principal``, a case calls as ``stdio`` (a local client, no groups).
+
+In a GitHub Actions workflow, ``--format github`` adds one ``::error`` annotation
+per failing case, on the line where that case starts (``actions/policy-test``).
 """
 
 from __future__ import annotations
 
+import io
 import json
+import re
+import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, TextIO
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from mcp_gateway.config import ConfigError, _format_problems, _read_yaml
@@ -237,6 +244,127 @@ def render_results(
     failed = sum(not r.passed for r in results)
     passed = len(results) - failed
     out.write(f"{passed} passed, {failed} failed\n")
+
+
+# --------------------------------------------------------------------------- #
+# GitHub Actions annotations (--format github)
+# --------------------------------------------------------------------------- #
+# Workflow commands are read line by line from the step's output. Their escaping is
+# that of @actions/core (packages/core/src/command.ts in actions/toolkit): the
+# message escapes % CR LF, a property value also : and ,. A case name holding a
+# newline therefore cannot start a command of its own.
+def _escape_data(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(text: str) -> str:
+    return _escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def github_error(
+    file: str | None, message: str, *, line: int | None = None, title: str = ""
+) -> str:
+    """One ``::error`` workflow command: an annotation on ``file`` at ``line``, or
+    on the run itself without a file."""
+    props = [f"file={_escape_property(file)}"] if file else []
+    if file and line is not None:
+        props.append(f"line={line}")
+    if title:
+        props.append(f"title={_escape_property(title)}")
+    head = f"::error {','.join(props)}" if props else "::error"
+    return f"{head}::{_escape_data(message)}\n"
+
+
+def write_quoted(out: TextIO, text: str) -> None:
+    """Write ``text`` so that no line of it is read as a workflow command.
+
+    ``stop-commands`` with a token nobody can guess (the GitHub docs ask for a
+    random one per run): case names, reasons and paths are quoted as written.
+    """
+    token = secrets.token_hex(16)
+    out.write(f"::stop-commands::{token}\n{text}")
+    if not text.endswith("\n"):
+        out.write("\n")
+    out.write(f"::{token}::\n")
+
+
+def annotation_path(path: str | Path) -> str:
+    """A path as an annotation names it: relative to the working folder (the
+    repository root in a workflow) where it can be, with forward slashes."""
+    p = Path(path)
+    if p.is_absolute():
+        for base in (Path.cwd(), Path.cwd().resolve()):
+            try:
+                return p.relative_to(base).as_posix()
+            except ValueError:
+                continue
+    return p.as_posix()
+
+
+def case_lines(path: Path) -> dict[int, int]:
+    """Where each case of a test file starts: {index in ``tests``: 1-based line}.
+
+    Read from YAML's node tree, so nothing is constructed and the indexes are the
+    ones :func:`load_cases` gives. Empty if the file cannot be read that way.
+    """
+    try:
+        root = yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+        return {}
+    if not isinstance(root, yaml.MappingNode):
+        return {}
+    for key, value in root.value:
+        if isinstance(key, yaml.ScalarNode) and key.value == "tests":
+            if not isinstance(value, yaml.SequenceNode):
+                return {}
+            return {i: item.start_mark.line + 1 for i, item in enumerate(value.value)}
+    return {}
+
+
+_YAML_LINE = re.compile(r"line (\d+), column \d+: ")
+_CASE_INDEX = re.compile(r"tests\[(\d+)\]")
+
+
+def config_error_line(problem: str, lines: Mapping[int, int]) -> int | None:
+    """The line a load problem points at: a YAML error's own line, or the start of
+    the case a schema problem names (``tests[2] ...``)."""
+    if found := _YAML_LINE.match(problem):
+        return int(found.group(1))
+    if found := _CASE_INDEX.match(problem):
+        return lines.get(int(found.group(1)))
+    return None
+
+
+def render_github(
+    results: Sequence[CaseResult],
+    out: TextIO,
+    *,
+    source: str,
+    test_file: Path,
+    verbose: bool = False,
+) -> None:
+    """The text report, then one ``::error`` annotation per failing case.
+
+    The text report quotes case names and policy reasons as they are written, so
+    it goes through :func:`write_quoted`: only the annotations are commands.
+    """
+    report = io.StringIO()
+    render_results(results, report, source=source, verbose=verbose)
+    write_quoted(out, report.getvalue())
+    lines = case_lines(test_file)
+    where = annotation_path(test_file)
+    for r in results:
+        if r.passed:
+            continue
+        message = "; ".join(r.problems) + f" ({_where(r.decision)}: {r.decision.reason})"
+        out.write(
+            github_error(
+                where,
+                message,
+                line=lines.get(r.index),
+                title=f"policy test failed: {r.case.label(r.index)}",
+            )
+        )
 
 
 # --------------------------------------------------------------------------- #
