@@ -1,0 +1,87 @@
+name: MCP Registry
+
+# Publishes server.json to the official MCP Registry
+# (https://registry.modelcontextprotocol.io) as io.github.vinayak533/mcp-gateway-guard.
+# The registry stores metadata only: the PyPI release named in server.json must
+# already be live, with the `mcp-name:` line of README.md in its description.
+# Run it by hand (Actions > MCP Registry > Run workflow) once that release is on
+# PyPI. GitHub OIDC proves the namespace; there is no token or secret.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, like v0.2.0"
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # mcp-publisher login github-oidc
+    env:
+      # Pinned and verified below; bump on purpose, never "latest".
+      MCP_PUBLISHER_VERSION: v1.8.26
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: server.json matches the tag and the PyPI release
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys, urllib.request
+          tag = os.environ["TAG"]
+          server = json.load(open("server.json"))
+          version = tag.removeprefix("v")
+          problems = []
+          if server["version"] != version:
+              problems.append(f"server.json version {server['version']} != tag {tag}")
+          for package in server["packages"]:
+              if package["version"] != version:
+                  problems.append(f"{package['identifier']} {package['version']} != tag {tag}")
+              if package["registryType"] == "pypi":
+                  url = f"https://pypi.org/pypi/{package['identifier']}/{version}/json"
+                  try:
+                      info = json.load(urllib.request.urlopen(url))["info"]
+                  except Exception as error:
+                      problems.append(f"{package['identifier']} {version} is not on PyPI ({error})")
+                      continue
+                  if f"mcp-name: {server['name']}" not in info["description"]:
+                      problems.append(f"PyPI {version} README has no 'mcp-name: {server['name']}'")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          EOF
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate
+
+      - name: Log in with GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish
+        run: ./mcp-publisher publish

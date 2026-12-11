@@ -6,6 +6,10 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+<!-- The MCP Registry checks this line on PyPI to verify ownership (server.json):
+mcp-name: io.github.vinayak533/mcp-gateway-guard
+-->
+
 An AI agent can call any tool its MCP servers expose, with any arguments, and
 text planted in a web page or a file can tell it to read `.env` or drop a table
 ([threat model](docs/threat-model.md#attackers)). MCP Gateway Guard is a local
