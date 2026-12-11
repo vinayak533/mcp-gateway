@@ -3,7 +3,7 @@
 Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows/release.yml):
 
 1. **build**: checks the tag matches `__version__`, `pyproject.toml`,
-   `npm/mcp-gateway-guard/package.json` and a `## [X.Y.Z]` heading in CHANGELOG.md;
+   `npm/mcp-gateway-guard/package.json`, `server.json` and a `## [X.Y.Z]` heading in CHANGELOG.md;
    builds the sdist and wheel; installs the wheel in a clean venv from the hashed
    lockfile and runs `--check --json` and `doctor --json`; writes two CycloneDX
    SBOMs (`mcp-gateway-guard-X.Y.Z.cdx.json`: what `pip install mcp-gateway-guard` gets;
@@ -43,14 +43,31 @@ Pushing a `vX.Y.Z` tag runs [.github/workflows/release.yml](../.github/workflows
 ```bash
 # 1. Bump the version in three places, move [Unreleased] to [X.Y.Z] - YYYY-MM-DD
 #    in CHANGELOG.md and add the compare link at the bottom.
-#    src/mcp_gateway/__init__.py, pyproject.toml, npm/mcp-gateway-guard/package.json
+#    src/mcp_gateway/__init__.py, pyproject.toml, npm/mcp-gateway-guard/package.json,
+#    server.json (both "version" fields)
 make lock && make check            # uv.lock records the project version
 git commit -am "Release X.Y.Z"
 # 2. Merge to main, then tag the merge commit:
 git tag -s vX.Y.Z -m "mcp-gateway-guard X.Y.Z"   # -a if you do not sign tags
 git push origin vX.Y.Z
 # 3. Watch the run; approve the `pypi` environment when testpypi looks right.
+# 4. Once X.Y.Z is on PyPI: Actions > MCP Registry > Run workflow, tag vX.Y.Z.
 ```
+
+## MCP Registry
+
+[.github/workflows/mcp-registry.yml](../.github/workflows/mcp-registry.yml)
+publishes `server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io)
+as `io.github.vinayak533/mcp-gateway-guard`. The registry stores metadata only
+and verifies two things: GitHub OIDC from this repository proves the
+`io.github.vinayak533/` namespace (no token or secret), and the PyPI release
+must exist with `mcp-name: io.github.vinayak533/mcp-gateway-guard` in its
+description, which is the comment near the top of README.md. PyPI fixes a
+release's description at upload, so that line must be in the README before the
+tag. The workflow checks both before it publishes.
+
+Check the result:
+`curl "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.vinayak533/mcp-gateway-guard"`.
 
 For the first release, run with only `PUBLISH_TO_TESTPYPI=true`, check
 `pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ mcp-gateway-guard`,

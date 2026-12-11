@@ -11,6 +11,10 @@ what counts as the public interface is in [docs/versioning.md](docs/versioning.m
 ## [0.2.0] - 2026-12-09
 
 ### Added
+- An entry for the official MCP Registry, `server.json`
+  (`io.github.vinayak533/mcp-gateway-guard`), with the `mcp-name:` line the
+  registry checks in the PyPI description and a workflow that publishes it
+  after a release (`docs/releasing.md#mcp-registry`).
 - Team mode for the approval page, `approval.web.team`: with OIDC identity,
   named admins (users or groups) decide other people's calls from their own
   browser with their bearer token, and the call's audit entry names both
