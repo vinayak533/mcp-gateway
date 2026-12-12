@@ -146,7 +146,7 @@ docstring-code-format = true
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests", "examples", "scripts", "evals", "benchmarks", "actions"]
+files = ["src", "tests", "examples", "scripts", "evals", "actions"]
 mypy_path = "src,examples,tests/servers,evals"
 plugins = ["pydantic.mypy"]
 warn_unreachable = true

@@ -16,7 +16,7 @@ catch real bugs.
 | Agent framework examples | `examples/agents/`, `tests/test_agent_examples.py` | the unit tests check the examples' gateway config, pins, timeouts, docs links and that no key is in them; running the examples (stdio and HTTP, `--fake`) is manual, with the commands in each README |
 | Fuzzers | `tests/fuzz/` | every push and PR (200 examples); nightly on Linux and Windows (20,000) |
 | Mutation testing | `policy/`, `make mutate` | weekly on Linux, fails below a minimum score |
-| Search eval and benchmarks | `evals/`, `benchmarks/` | by hand (`make eval-search`, `make bench`) |
+| Search eval and benchmarks | `evals/` | by hand (`make eval-search`, `make bench`) |
 
 ## How many tests
 
