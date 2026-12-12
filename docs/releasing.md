@@ -67,7 +67,15 @@ release's description at upload, so that line must be in the README before the
 tag. The workflow checks both before it publishes.
 
 Check the result:
-`curl "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.vinayak533/mcp-gateway-guard"`.
+`curl "https://registry.modelcontextprotocol.io/v0/servers?search=mcp-gateway-guard"`
+(a search for the full name, with its `/`, finds nothing).
+
+## Glama
+
+`glama.json` names the GitHub users who maintain the
+[Glama](https://glama.ai/mcp/servers) listing; Glama reads it when a maintainer
+claims the server there. After changing it, claim the server again so Glama
+picks up the change.
 
 For the first release, run with only `PUBLISH_TO_TESTPYPI=true`, check
 `pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ mcp-gateway-guard`,
