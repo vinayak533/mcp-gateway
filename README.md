@@ -6,6 +6,10 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+<!-- The MCP Registry checks this line on PyPI to verify ownership (server.json):
+mcp-name: io.github.vinayak533/mcp-gateway-guard
+-->
+
 **A security guard for AI assistants.** It checks every action an AI assistant
 tries to take on your computer, blocks the dangerous ones, asks you about the
 risky ones, and keeps a record of all of them.

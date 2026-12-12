@@ -242,3 +242,21 @@ def test_the_npm_launcher_runs_the_same_version() -> None:
         encoding="utf-8"
     )
     assert "mcp-gateway-guard==${version}" in launcher  # pinned to its own version, not "latest"
+
+
+def test_the_mcp_registry_entry_names_this_release() -> None:
+    # The registry verifies the PyPI package by the `mcp-name:` line in its
+    # description (README.md), and refuses a version that PyPI does not have.
+    import json  # noqa: PLC0415
+
+    from conftest import ROOT  # noqa: PLC0415
+    from mcp_gateway import __version__  # noqa: PLC0415
+
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    assert server["version"] == __version__
+    assert len(server["description"]) <= 100  # the registry's limit
+    assert [(p["registryType"], p["identifier"], p["version"]) for p in server["packages"]] == [
+        ("pypi", "mcp-gateway-guard", __version__)
+    ]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"\nmcp-name: {server['name']}\n" in readme

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vinayak533/mcp-gateway-guard",
+  "title": "MCP Gateway Guard",
+  "description": "Security gateway for MCP: default-deny policy firewall, human approvals and a hash-chained audit log",
+  "repository": {
+    "url": "https://github.com/vinayak533/mcp-gateway",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/vinayak533/mcp-gateway#readme",
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "mcp-gateway-guard",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MCP_GATEWAY_CONFIG",
+          "description": "Path to gateway.yaml (the servers to protect); `mcp-gateway-guard init` writes one",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}
