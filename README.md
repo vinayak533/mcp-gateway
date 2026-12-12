@@ -6,27 +6,60 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-An AI agent can call any tool its MCP servers expose, with any arguments, and
-text planted in a web page or a file can tell it to read `.env` or drop a table
-([threat model](docs/threat-model.md#attackers)). MCP Gateway Guard is a local
-security gateway between the agent and those servers: every tool call is
-checked, approved when needed, and recorded.
+**A security guard for AI assistants.** It checks every action an AI assistant
+tries to take on your computer, blocks the dangerous ones, asks you about the
+risky ones, and keeps a record of all of them.
 
 <!-- DEMO GIF SLOT (ROADMAP.md task 1.2). Once docs/demo/demo.gif is recorded
 (docs/demo/README.md), replace this whole comment with:
 ![A denied .env read, a denied DROP TABLE, an approved write, audit verify](docs/demo/demo.gif)
 -->
 
-- **Default deny, decided on the arguments.** SQL statement allowlists, path
-  sandboxes that refuse `.env` and keys, argument limits. 519 known bypass
-  payloads are re-checked on every commit ([bypass corpus](bypass-corpus/README.md)).
-- **No language model in any allow/deny decision.** Rules are YAML, and
-  `policy explain` shows which rule and check decide a call
-  ([policies](docs/policies.md#policy-explain)).
-- **A person approves risky calls; every call is logged.** Approval in the
-  agent's own UI, a terminal or a localhost page, and a hash-chained audit log
-  that `audit verify` checks ([approval](docs/configuration.md#approval),
-  [audit](docs/configuration.md#audit)).
+## What problem does it solve?
+
+AI assistants such as Claude, Cursor or ChatGPT can do more than chat. Through
+a standard called **MCP** (Model Context Protocol) they can use *tools*: read
+and write your files, query a database, open GitHub issues, send messages.
+
+That is useful, but an assistant does what it is told, and not only by you.
+A sentence hidden in a web page or a document it reads can tell it to send
+your passwords somewhere or delete a database table
+([how such attacks work](docs/threat-model.md#attackers)).
+
+MCP Gateway Guard sits between the assistant and its tools, like a guard at a
+door. Every request passes through it:
+
+```mermaid
+flowchart LR
+    A["AI assistant<br/>(Claude Code, Claude Desktop,<br/>Cursor, LangGraph, ...)"] -- "every request" --> G
+    subgraph G["MCP Gateway Guard"]
+        direction TB
+        S["finds the right tool"] --- P["checks your rules<br/>(blocked unless allowed)"] --- H["asks you when needed"] --- L["writes it in the log"]
+    end
+    G -- "allowed requests only" --> D1["files"]
+    G --> D2["database"]
+    G --> D3["GitHub"]
+    G --> D4["...any MCP tool"]
+```
+
+## What it does
+
+- **Blocks anything you have not allowed.** Rules are short text files you can
+  read. They can allow read-only database queries, keep the assistant inside
+  one folder, and always refuse secret files such as `.env` and private keys.
+  519 known tricks for getting around such rules are re-tested on every change
+  ([bypass corpus](bypass-corpus/README.md)).
+- **Asks a person before risky actions.** You approve or refuse in the
+  assistant's own window, in a terminal, or on a page in your browser.
+- **Keeps a tamper-evident record.** Every request is logged, with passwords
+  and keys blanked out. Each entry is chained to the one before, so
+  `audit verify` notices if anything was changed or deleted.
+- **Uses no AI to decide.** Whether a request is allowed is decided by your
+  rules alone, so the result is predictable. `policy explain` shows which rule
+  decided and why ([policies](docs/policies.md#policy-explain)).
+- **Keeps the assistant focused.** Instead of hundreds of tools, the assistant
+  sees two: `search_tools` finds the right one (with a small search model that
+  runs on your own computer) and `call_tool` uses it.
 
 **Status:** v0.2.0, alpha. The MCP tools, config files, CLI and audit format
 follow [semantic versioning](docs/versioning.md), but while the version is 0.x
@@ -78,33 +111,6 @@ is backed up first, and `mcp-gateway-guard undo` restores them.
 
 Restart your MCP client. It now sees `search_tools` and `call_tool`.
 
-## How it works
-
-- **Tool search.** The agent sees two tools instead of hundreds: `search_tools`
-  finds the right ones with local embeddings (`BAAI/bge-base-en-v1.5`, CPU), and
-  `call_tool` runs one.
-- **Policy firewall.** Deterministic, default-deny rules: SQL statement
-  allowlists, path sandboxes with secret-file protection, argument limits, rate
-  limits. No language model is in the security path.
-- **Human approval.** Risky calls wait for a person, in the agent's own UI, a
-  terminal, or a localhost page.
-- **Audit log.** Every call is recorded as a hash-chained JSON line, with secrets
-  redacted.
-- **Resources and prompts** pass through the same policy, cleaning and audit as tools.
-
-```mermaid
-flowchart LR
-    A["Agent<br/>(Claude Code, Claude Desktop,<br/>Cursor, LangGraph, ...)"] -- "search_tools<br/>call_tool" --> G
-    subgraph G["mcp-gateway-guard"]
-        direction TB
-        S["tool search"] --- P["policy firewall<br/>(default deny)"] --- H["human approval"] --- L["audit log"]
-    end
-    G -- "allowed calls only" --> D1["filesystem"]
-    G --> D2["database"]
-    G --> D3["GitHub"]
-    G --> D4["...any MCP server"]
-```
-
 ## Example: an existing project
 
 A project whose `.mcp.json` gives Claude Code the official filesystem server:
@@ -147,8 +153,8 @@ Built-in templates cover `filesystem`, `github`, `postgres`, `sqlite`, `slack`,
 
 ## Configuration
 
-A complete `gateway.yaml` can be five lines. Without a policy file, every call
-asks for approval:
+Two files control the gateway. A complete `gateway.yaml` can be five lines.
+Without a policy file, every call asks for approval:
 
 ```yaml
 version: 1
@@ -182,6 +188,7 @@ rules:
 | `search_tools(query, limit)` | Returns the best-matching downstream tools with their input schemas and whether a call needs approval. Tools the policy denies are never shown. |
 | `call_tool(tool, arguments)` | Validates arguments against the tool's schema, applies the policy, asks for approval if required, forwards the call, and returns the result, size-limited and checked for prompt injection. A denial names the rule that refused it. |
 
+Resources and prompts pass through the same policy, cleaning and audit as tools.
 The gateway answers its client immediately and connects downstream servers in the
 background, so a slow first `npx` download never makes the client give up on it.
 
@@ -208,6 +215,34 @@ background, so a slow first `npx` download never makes the client give up on it.
 Method and full results: [docs/search-eval.md](docs/search-eval.md) and
 [docs/benchmarks.md](docs/benchmarks.md).
 
+## What's in this repository
+
+| Folder | What you will find there |
+| --- | --- |
+| [`docs/`](docs) | **all the guides**: setup, rules, security, measurements ([index](docs/README.md)) |
+| [`examples/`](examples) | ready-to-copy setups for assistants and agents, and small servers to try it on |
+| [`src/mcp_gateway/`](src/mcp_gateway) | the program itself; [`policy/`](src/mcp_gateway/policy) holds the rule checking |
+| [`config/`](config) | the settings used when running from this folder |
+| [`tests/`](tests) | automated checks that run on every change |
+| [`bypass-corpus/`](bypass-corpus) | known attacks the firewall must keep blocking |
+| [`evals/`](evals) | measurements of search accuracy, speed, and a real agent trial |
+| [`scripts/`](scripts) | helpers for people working on the project |
+| [`deploy/helm/`](deploy/helm/mcp-gateway-guard) | running it on Kubernetes |
+| [`actions/policy-test/`](actions/policy-test) | a GitHub Action that tests your rules in your own repository |
+| [`npm/`](npm/mcp-gateway-guard) | the small npm package behind `npx mcp-gateway-guard` |
+| [`.github/`](.github) | the automatic checks and release steps GitHub runs |
+
+The files at the top level are the installers (`install.sh`, `install.ps1`),
+the project's packaging and tool settings, and these documents:
+
+| File | What it is |
+| --- | --- |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
+| [ROADMAP.md](ROADMAP.md) | what is planned next |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | how to propose a change |
+| [SECURITY.md](SECURITY.md) | how to report a vulnerability |
+| [LICENSE](LICENSE) | the MIT license |
+
 ## Documentation
 
 | | |
@@ -216,11 +251,9 @@ Method and full results: [docs/search-eval.md](docs/search-eval.md) and
 | [Agents and clients](docs/agents.md) | Claude Code, Claude Desktop, LangGraph, Streamable HTTP |
 | [Configuration](docs/configuration.md) | every setting in `gateway.yaml` |
 | [Policies](docs/policies.md) | rules, recipes, templates, testing a policy |
-| [Operations](docs/operations.md) | health, HTTP endpoints, OpenTelemetry, logs |
-| [Architecture](docs/architecture.md) | components and the request flow |
 | [Threat model](docs/threat-model.md) | what is protected, from whom, and how |
 | [Limitations](docs/limitations.md) | what the gateway does not do |
-| [How it compares](docs/comparison.md) | other MCP gateways, with sources, and when to choose one instead |
+| [All documents](docs/README.md) | operations, architecture, comparison, measurements, design notes |
 
 The gateway is one security layer. Keep least privilege on the servers behind it
 as well.

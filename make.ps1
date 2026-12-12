@@ -137,7 +137,7 @@ $tasks = [ordered]@{
     # mutmut 3 forks for every mutant and does not start on Windows: run `make mutate`
     # in WSL, or let CI's weekly mutation job (.github/workflows/prove.yml) run it.
     mutate    = { throw "mutmut does not run on Windows; use WSL (make mutate) or CI's mutation job" }
-    bench     = { Invoke-Step $Py @('benchmarks\bench.py', '--out', 'docs\benchmarks.md') }
+    bench     = { Invoke-Step $Py @('evals\benchmark.py', '--out', 'docs\benchmarks.md') }
     'eval-search' = { Invoke-Step $Py @('evals\search_eval.py', '--out', 'docs\search-eval.md') }
     demo      = { Invoke-Demo }
     docker    = { Invoke-Step 'docker' @('build', '-t', 'mcp-gateway:latest', '.') }

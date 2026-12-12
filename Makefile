@@ -92,7 +92,7 @@ mutate: ## Mutation testing of policy/ with mutmut (Linux/macOS); prints the sco
 	$(PY) scripts/mutation_score.py --min $(MUTATION_MIN)
 
 bench: ## Cold start, index build, search and per-call overhead -> docs/benchmarks.md
-	$(PY) benchmarks/bench.py --out docs/benchmarks.md
+	$(PY) evals/benchmark.py --out docs/benchmarks.md
 
 eval-search: ## Search accuracy at 50/200/1000 tools, semantic vs keyword vs hybrid -> docs/search-eval.md
 	$(PY) evals/search_eval.py --out docs/search-eval.md
