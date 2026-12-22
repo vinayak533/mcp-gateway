@@ -26,7 +26,7 @@ keywords = ["mcp", "model-context-protocol", "security", "gateway", "firewall", 
 # is an export of it for pip-audit and Docker.
 dependencies = [
     "mcp>=2.3,<3",
-    "fastembed>=0.9.1,<0.10",
+    "fastembed>=0.9.1,<0.11",
     "numpy>=2.4,<3",
     "sqlglot>=30.30,<31",
     "pydantic>=2.14,<3",
@@ -81,7 +81,7 @@ dev = [
     "mutmut>=3.8,<4; sys_platform != 'win32'",
     # uv is a dev dependency so the lockfile can be regenerated from inside .venv
     # without a global install.
-    "uv>=0.13.7,<0.14",
+    "uv>=0.13.7,<0.15",
 ]
 
 [project.urls]
